@@ -18,14 +18,14 @@ jobs:
             uname -m
             sw_vers
             curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.5"
-            export PATH="$HOME/.bun/bin:$PATH"
+            curl -fsSL https://nodejs.org/dist/v24.11.0/node-v24.11.0-darwin-arm64.tar.gz -o /tmp/node.tar.gz && mkdir -p "$HOME/.local" && tar -xzf /tmp/node.tar.gz -C "$HOME/.local" && export PATH="$HOME/.local/node-v24.11.0-darwin-arm64/bin:$HOME/.bun/bin:$PATH" && node --version
             bun --version
       - run:
           name: Build Toonflow 2.0.2 macOS arm64 package
           no_output_timeout: 60m
           command: |
             set -euo pipefail
-            export PATH="$HOME/.bun/bin:$PATH"
+            curl -fsSL https://nodejs.org/dist/v24.11.0/node-v24.11.0-darwin-arm64.tar.gz -o /tmp/node.tar.gz && mkdir -p "$HOME/.local" && tar -xzf /tmp/node.tar.gz -C "$HOME/.local" && export PATH="$HOME/.local/node-v24.11.0-darwin-arm64/bin:$HOME/.bun/bin:$PATH" && node --version
             bun install --frozen-lockfile
             bun apps/desktop/node_modules/electrobun/bin/electrobun.cjs prepare
             bun packages/startup/scripts/buildMac.ts
