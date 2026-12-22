@@ -104,6 +104,7 @@ import route101 from "./routes/desktop/update/apply";
 import route102 from "./routes/desktop/update/check";
 import route103 from "./routes/desktop/update/download";
 import route104 from "./routes/desktop/update/index";
+import route248 from "./routes/desktop/diagnostics";
 import route105 from "./routes/events";
 import route106 from "./routes/ext/install";
 import route107 from "./routes/ext/list";
@@ -353,6 +354,7 @@ export default (app: Express) => {
   app.use("/api/desktop/update/check", route102);
   app.use("/api/desktop/update/download", route103);
   app.use("/api/desktop/update", route104);
+  app.use("/api/desktop/diagnostics", route248);
   app.use("/api/events", route105);
   app.use("/api/ext/install", route106);
   app.use("/api/ext/list", route107);

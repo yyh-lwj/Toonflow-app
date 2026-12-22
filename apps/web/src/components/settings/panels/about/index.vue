@@ -33,6 +33,7 @@
               <el-option label="GitHub" value="github" />
               <el-option v-if="customUpdateUrl" label="自定义源" value="custom" />
             </el-select>
+            <el-button size="small" plain :loading="exportingDiagnostics" @click="exportDiagnostics">导出诊断日志</el-button>
             <el-badge isDot :hidden="!hasDesktopUpdate">
               <el-button size="small" type="primary" plain :loading="checking" :disabled="sourceSaving" @click="openUpdate">
                 {{ snapshot?.installFailure ? "查看更新失败原因" : snapshot?.updateReady ? "更新已就绪" : snapshot?.updating || action === "download" ? "查看更新进度" : "检查更新" }}
@@ -253,7 +254,7 @@ import {
 
 const messageMarkdown = defineAsyncComponent(() => import("@/components/messageMarkdown.vue"));
 const privacy = defineAsyncComponent(() => import("./privacy.vue"));
-const repositoryUrl = "https://github.com/HBAI-Ltd/Toonflow-app";
+const repositoryUrl = "https://github.com/yyh-lwj/Toonflow-app";
 // 仓库、交流群、赞助商都是 Toonflow 官方的；多租户站点有自己的名称与标识，不显示这些卡片。
 const communityUrl = "https://work.weixin.qq.com/u/vc66e4c7f8432af0d8?v=5.0.13.84802&bb=c03c3ad130";
 const clientBuild = ref<{ version: string; channel: string }>();
@@ -261,6 +262,23 @@ const currentVersion = computed(() => actualPlatform.isDesktop && actualPlatform
   ? clientBuild.value?.version || "" : snapshot.value?.version || import.meta.env.appVersion);
 const isPatchUpdate = computed(() => !!snapshot.value?.updateAvailable && snapshot.value.latestVersion === snapshot.value.version);
 const sourceSaving = ref(false);
+const exportingDiagnostics = ref(false);
+// ACT: 导出诊断日志（不含 API Key）供用户发给维护者排查问题。
+async function exportDiagnostics() {
+  exportingDiagnostics.value = true;
+  try {
+    const { data } = await axios.post<{ data: { fileName: string; content: string } }>("/api/desktop/diagnostics", {}, { timeout: 15000 });
+    const blob = new Blob([data.data.content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = data.data.fileName;
+    link.click();
+    URL.revokeObjectURL(url);
+  } finally {
+    exportingDiagnostics.value = false;
+  }
+}
 const autoUpdateSaving = ref(false);
 const checking = computed(() => desktopUpdateChecking.value);
 const working = computed(() => !!action.value);
