@@ -14,7 +14,7 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 defaults:
   run:
@@ -41,7 +41,7 @@ jobs:
           bun -e '
           import { appendFileSync } from "node:fs";
           import config from "./electrobun.config.ts";
-          const version = (process.env.buildVersion?.trim() || config.app.version).replace(/^v/, "");
+          const version = (process.env.buildVersion?.trim() || "2.0.1").replace(/^v/, "");
           if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("版本号必须为 X.Y.Z");
           appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
           '
@@ -106,13 +106,13 @@ jobs:
         shell: pwsh
         run: |
           & "$env:SystemRoot/System32/tar.exe" --version
-          bun run release:desktop "$env:appVersion" --initial
+          bun run release:desktop "$env:appVersion" --auto
           exit $LASTEXITCODE
       - name: 构建 macOS 未签名安装包
         if: runner.os == 'macOS'
         env:
           TOONFLOW_EXTERNAL_RUNTIME: "1"
-        run: bun run release:desktop "$appVersion" --initial
+        run: bun run release:desktop "$appVersion" --auto
       - name: 校验安装包存在
         env:
           installerPath: ${{ matrix.releaseFolder }}/${{ needs.prepare.outputs.version }}/${{ matrix.installer }}
@@ -124,7 +124,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: toonflow-${{ needs.prepare.outputs.version }}-${{ matrix.target }}-unsigned
-          path: ${{ matrix.releaseFolder }}/${{ needs.prepare.outputs.version }}/${{ matrix.installer }}
+          path: ${{ matrix.releaseFolder }}/${{ needs.prepare.outputs.version }}/
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
@@ -134,3 +134,25 @@ jobs:
           artifactTarget: ${{ matrix.target }}
         run: |
           printf '[下载 Toonflow %s · %s（未签名）](%s)\n' "$appVersion" "$artifactTarget" "$artifactUrl" >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: 发布到 Release（一键升级源）
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+      - name: 创建或更新 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          appVersion: ${{ needs.prepare.outputs.version }}
+        run: |
+          ls -lh dist
+          if gh release view "v$appVersion" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "v$appVersion" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "v$appVersion" dist/* --repo "$GITHUB_REPOSITORY" --title "Toonflow $appVersion" --notes "Windows / macOS 未签名安装包，含一键升级文件。"
+          fi
+          printf '[Release 下载页](https://github.com/%s/releases/tag/v%s)\n' "$GITHUB_REPOSITORY" "$appVersion" >> "$GITHUB_STEP_SUMMARY"
