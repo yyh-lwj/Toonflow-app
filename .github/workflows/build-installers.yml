@@ -1,0 +1,136 @@
+name: Build installers (unsigned)
+
+# 手动触发的双端未签名打包：Windows x64 (.exe) 与 macOS ARM64 (未签名 .pkg)。
+# 不依赖苹果开发者签名证书；原 release.yml / debug.yml 发布流程保持不动。
+
+on:
+  push:
+    branches: [master]
+    paths: [".github/workflows/build-installers.yml"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 包版本号（X.Y.Z），留空使用项目配置
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: 确定版本号
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.config.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: 校验版本号
+        id: config
+        env:
+          buildVersion: ${{ inputs.version }}
+        run: |
+          bun -e '
+          import { appendFileSync } from "node:fs";
+          import config from "./electrobun.config.ts";
+          const version = (process.env.buildVersion?.trim() || config.app.version).replace(/^v/, "");
+          if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("版本号必须为 X.Y.Z");
+          appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
+          '
+
+  build:
+    name: 构建 ${{ matrix.target }}
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windowsX64
+            os: windows-latest
+            platform: win32
+            arch: x64
+            releaseFolder: build/desktop/releases
+            installer: toonflow-${{ needs.prepare.outputs.version }}-Setup.exe
+          - target: macArm64
+            os: macos-latest
+            platform: darwin
+            arch: arm64
+            releaseFolder: build/desktop/releases/macArm64
+            installer: toonflow-${{ needs.prepare.outputs.version }}-macos-arm64.pkg
+    env:
+      appVersion: ${{ needs.prepare.outputs.version }}
+      # ACT: 未签名构建，electrobun.config.ts 与 packageMacPkg.ts 据此跳过签名与公证。
+      macCodesign: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: 确认运行器系统与架构
+        env:
+          expectedPlatform: ${{ matrix.platform }}
+          expectedArch: ${{ matrix.arch }}
+        run: bun -e 'if (process.platform !== process.env.expectedPlatform || process.arch !== process.env.expectedArch) throw new Error("运行器系统或架构与目标不一致");'
+      - name: 安装依赖
+        run: bun install --frozen-lockfile
+      - name: 准备 Electrobun SDK
+        run: bun apps/desktop/node_modules/electrobun/bin/electrobun.cjs prepare
+      - name: 编译 macOS 原生启动库
+        if: runner.os == 'macOS'
+        run: bun packages/startup/scripts/buildMac.ts
+      - name: 准备 NSIS
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $nsisPath = 'C:/Program Files (x86)/NSIS/makensis.exe'
+          if (!(Test-Path -LiteralPath $nsisPath)) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'NSIS 安装失败' }
+          }
+          if (!(Test-Path -LiteralPath $nsisPath)) { throw '找不到 makensis.exe' }
+          "NSIS_PATH=$nsisPath" >> $env:GITHUB_ENV
+      - name: 构建 Windows 安装包
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & "$env:SystemRoot/System32/tar.exe" --version
+          bun run release:desktop "$env:appVersion" --initial
+          exit $LASTEXITCODE
+      - name: 构建 macOS 未签名安装包
+        if: runner.os == 'macOS'
+        env:
+          TOONFLOW_EXTERNAL_RUNTIME: "1"
+        run: bun run release:desktop "$appVersion" --initial
+      - name: 校验安装包存在
+        env:
+          installerPath: ${{ matrix.releaseFolder }}/${{ needs.prepare.outputs.version }}/${{ matrix.installer }}
+        run: |
+          test -s "$installerPath"
+          ls -lh "$installerPath"
+      - name: 上传构建产物
+        id: artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: toonflow-${{ needs.prepare.outputs.version }}-${{ matrix.target }}-unsigned
+          path: ${{ matrix.releaseFolder }}/${{ needs.prepare.outputs.version }}/${{ matrix.installer }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: 输出下载链接
+        env:
+          artifactUrl: ${{ steps.artifact.outputs.artifact-url }}
+          artifactTarget: ${{ matrix.target }}
+        run: |
+          printf '[下载 Toonflow %s · %s（未签名）](%s)\n' "$appVersion" "$artifactTarget" "$artifactUrl" >> "$GITHUB_STEP_SUMMARY"
