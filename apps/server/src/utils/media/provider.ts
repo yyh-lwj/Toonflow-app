@@ -17,6 +17,7 @@ import { convertAudio } from "@/utils/media/audioProcessor";
 import { createWorkspaceFfmpeg } from "@/utils/ffmpeg";
 import { lockWorkspaceFiles, writeWorkspaceFile } from "@/utils/workspace/files";
 import type { TaskLog } from "@/utils/media/taskLog";
+import { convertChengfengduCatalog, isChengfengduCatalog } from "@/utils/media/chengfengdu";
 
 type Expression = Extract<ReturnType<typeof parseExpression>, { type: "ParenthesizedExpression" }>["expression"];
 type ObjectExpression = Extract<Expression, { type: "ObjectExpression" }>;
@@ -416,7 +417,8 @@ function parseProvider(source: string, accountLanguage = false) {
   const rules = providerRulesSchema.safeParse(value("rules") ?? []);
   if (!rules.success) invalid("供应商 rules 必须为表单配置对象数组");
   return { object, value, modelProperty: entries.get("models"), id: id as string, label, icon, version: version?.trim(), readme, modelsUrl: modelsUrl as string | undefined, rules: rules.data, models: models.data,
-    supportsPrice: entries.has("getPrice"), supportsBalance: entries.has("getBalance"), terminal: usesTerminal(module.program), imports: usesImports(module.program) };
+    supportsPrice: entries.has("getPrice"), supportsBalance: entries.has("getBalance"), transformModels: entries.has("transformModels"),
+    terminal: usesTerminal(module.program), imports: usesImports(module.program) };
 }
 
 // saving：安装、保存和解析供应商时为 true，导入了模块就拦下并说明原因；读取已保存的代码不拦，旧代码仍能打开修改。
@@ -485,6 +487,7 @@ async function readProvider(path: string, fileName: string) {
 
 export async function getMediaProvider(id: string) {
   if (!providerIdSchema.safeParse(id).success) invalid("供应商 ID 无效");
+  if (id.toLowerCase() === "toonflow") invalid("Toonflow 官方模型渠道已移除，请重新选择模型", 404);
   const path = await directory();
   if (!path) invalid("请先在媒体模型设置中添加供应商", 404);
   const current = await readProvider(path, `${id}.ts`).catch((error: NodeJS.ErrnoException) => {
@@ -509,7 +512,7 @@ export async function listMediaProviders() {
   const path = await directory();
   if (!path) return [];
   const files = await readdir(path, { withFileTypes: true });
-  return Promise.all(files.filter(file => file.isFile() && mediaProviderFileSchema.safeParse(file.name).success)
+  return Promise.all(files.filter(file => file.isFile() && file.name.toLowerCase() !== "toonflow.ts" && mediaProviderFileSchema.safeParse(file.name).success)
     .sort((left, right) => left.name.localeCompare(right.name)).map(async file => {
       let current = { fileName: file.name, id: file.name.slice(0, -3), source: "", revision: "" };
       try {
@@ -563,6 +566,8 @@ export function parseAccountProviderSources(sources: ProviderSources) {
 }
 
 export async function installAccountProvider(sources: ProviderSources, token: string, signal?: AbortSignal) {
+  // ACT: 本构建已移除 Toonflow 官方模型渠道，不再安装账号供应商。
+  invalid("Toonflow 官方模型渠道已移除");
   function requireAccount() {
     signal?.throwIfAborted();
     if (!token.trim() || getAccountToken() !== token.trim()) invalid("账号已变更，请重新登录后刷新", 401);
@@ -628,6 +633,26 @@ export async function refreshMediaProviderModels(fileName: string, revision: str
     signal: AbortSignal.timeout(30000), redirect: "error",
   });
   if (!response.ok) throw new Error(t`获取媒体模型列表失败（HTTP ${response.status}）`);
+  let payload: unknown = await response.json();
+  if (parseProvider(provider.source).transformModels) {
+    const configurations = conf.get("settings", {}).mediaProviderConfigs as Record<string, Record<string, unknown>> | undefined;
+    const loaded = await loadMediaProviderSource(provider.source, { ...configurations?.[provider.id], apiKey });
+    if (typeof loaded.transformModels === "function") {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        payload = await Promise.race([
+          Promise.resolve().then(() => loaded.transformModels!.call(loaded, payload, { modelsUrl: provider.modelsUrl! })),
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("transformModels 执行超时")), 15000); }),
+        ]);
+      } catch (error) {
+        invalid(t`模型列表转换失败：${mediaErrorMessage(error, { apiKey }) || "transformModels 执行失败"}`);
+      } finally { clearTimeout(timer); }
+    }
+  }
+  if (isChengfengduCatalog(payload)) {
+    const only = modelsUrl.searchParams.get("only")?.toLowerCase();
+    payload = convertChengfengduCatalog(payload, only === "sd" || only === "seedance");
+  }
   const result = z.object({ data: z.array(mediaModelsSchema.element.partial({ label: true, type: true }).extend({
     modelInfo: z.object({
       mode: z.array(z.union([z.string().min(1), z.array(z.string().min(1))])).optional(),
@@ -640,7 +665,7 @@ export async function refreshMediaProviderModels(fileName: string, revision: str
       imageSizes: z.array(z.string().min(1)).optional(),
       imageRatios: z.array(z.string().min(1)).optional(),
     }).catchall(z.json()).optional(),
-  })).max(2000) }).parse(await response.json());
+  })).max(2000) }).parse(payload);
   if (!result.data.length) throw new Error("未获取到媒体模型，保留原有列表");
   const requestedType = z.enum(["text", "image", "video", "audio"]).safeParse(modelsUrl.searchParams.get("type"));
   const models = result.data.map(({ modelInfo, ...model }) => {

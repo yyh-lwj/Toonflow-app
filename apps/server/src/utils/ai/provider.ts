@@ -101,9 +101,9 @@ export function withOfficialBalanceHint(providerId: string, message: string) {
 }
 
 export function getConfiguredProviders() {
+  // ACT: 本构建已移除 Toonflow 官方模型渠道，账号登录仅保留给插件市场等非模型功能。
   const providers = conf.get("settings", {}).customProviders;
-  const account = getAccountProvider();
-  return [...(account ? [account] : []), ...(Array.isArray(providers) ? providers.filter(item => typeof item?.id !== "string" || item.id.toLowerCase() !== "toonflow") : [])];
+  return Array.isArray(providers) ? providers.filter(item => typeof item?.id !== "string" || item.id.toLowerCase() !== "toonflow") : [];
 }
 
 const builtinModels: Model<KnownApi>[] = getBuiltinProviders().flatMap(provider => getBuiltinModels(provider));

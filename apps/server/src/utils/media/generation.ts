@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { aspectRatioPattern, getQuoteTotal, type Provider, type ProviderTaskData } from "@toonflow/providers";
 import type { GeneratedMedia, MediaGenerationRequest, MediaModel, MediaReference } from "@toonflow/tools-scaffold/runtime";
 import conf from "@/utils/conf";
-import { compareModelIndex, getAccountProvider, isProviderDisabled, withOfficialBalanceHint } from "@/utils/ai/provider";
+import { compareModelIndex, isProviderDisabled, withOfficialBalanceHint } from "@/utils/ai/provider";
 import { getMediaProvider, listMediaProviders, loadMediaProviderSource } from "@/utils/media/provider";
 import { lockWorkspaceFiles, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
 import { withWorkspaceWrite } from "@/utils/workspace/projects";
@@ -84,7 +84,7 @@ export async function listMediaModels(onEmpty?: EmptyModelReporter): Promise<Med
   const installedProviders = await listMediaProviders();
   installedProviders.sort((left, right) => Number(right.id === "toonflow") - Number(left.id === "toonflow"));
   // ACT: 模型能力以已安装源码为准，读取目录不请求在线预设；旧源码需更新后才能获得新增能力。
-  return installedProviders.filter(provider => (provider.id !== "toonflow" || !!getAccountProvider()) && !isProviderDisabled("media", provider.id)).flatMap(provider => provider.models.toSorted(compareModelIndex).flatMap(model => {
+  return installedProviders.filter(provider => provider.id !== "toonflow" && !isProviderDisabled("media", provider.id)).flatMap(provider => provider.models.toSorted(compareModelIndex).flatMap(model => {
     if (model.type !== "image" && model.type !== "video" && model.type !== "audio") return [];
     return [{
       providerId: provider.id, providerLabel: provider.label, modelId: model.id, label: model.label, type: model.type, tags: model.tags, icon: model.icon,
@@ -227,6 +227,7 @@ async function upstreamProvider(upstream: MediaUpstream, request: MediaGeneratio
 async function configuredProvider(request: MediaGenerationRequest, mediaType: "image" | "video" | "audio", signal?: AbortSignal, directory?: string,
   saveTaskData?: (data: ProviderTaskData) => Promise<void>, resume = false, log?: TaskLog) {
   if (isEnabled()) invalid("多租户媒体生成必须通过持久任务提交");
+  if (!resume && request.providerId.toLowerCase() === "toonflow") invalid("Toonflow 官方模型渠道已移除，请重新选择模型");
   const info = await getMediaProvider(request.providerId);
   // ACT: 停用只拦截新请求；已接单任务仍可恢复，避免已扣费的结果丢失。
   if (!resume && isProviderDisabled("media", info.id)) invalid("该供应商已停用，请在「媒体模型」设置中启用");

@@ -237,6 +237,12 @@ interface ProviderDefinition<TRules extends readonly ProviderFormRule[] = readon
    * 提供此字段后可手动获取模型列表。
    */
   modelsUrl?: string;
+  /**
+   * 可选的模型列表转换回调：宿主拉取 modelsUrl 后在沙盒里调用，入参为上游原始 JSON，
+   * 返回值须为 { data: 模型数组 }（模型含 id，可选 label、type 与 modelInfo），宿主随后按原规则校验合并。
+   * 未声明的旧供应商不受影响，models 仍须为静态 JSON 字面量。
+   */
+  transformModels?: (this: ProviderContext<ProviderConfig<TRules>>, payload: unknown, context: { modelsUrl: string }) => unknown | Promise<unknown>;
   protocol?: "openai-completions" | "openai-responses" | "anthropic-messages";
   /** 厂商说明的 Markdown 内容。 */
   readme?: string;
