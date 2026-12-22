@@ -33,7 +33,7 @@
               <el-option label="GitHub" value="github" />
               <el-option v-if="customUpdateUrl" label="自定义源" value="custom" />
             </el-select>
-            <el-button size="small" plain :loading="exportingDiagnostics" @click="exportDiagnostics">导出诊断日志</el-button>
+            <el-button size="small" plain :loading="exportingDiagnostics" @click="exportDiagnostics">提交诊断日志</el-button>
             <el-badge isDot :hidden="!hasDesktopUpdate">
               <el-button size="small" type="primary" plain :loading="checking" :disabled="sourceSaving" @click="openUpdate">
                 {{ snapshot?.installFailure ? "查看更新失败原因" : snapshot?.updateReady ? "更新已就绪" : snapshot?.updating || action === "download" ? "查看更新进度" : "检查更新" }}
@@ -263,18 +263,15 @@ const currentVersion = computed(() => actualPlatform.isDesktop && actualPlatform
 const isPatchUpdate = computed(() => !!snapshot.value?.updateAvailable && snapshot.value.latestVersion === snapshot.value.version);
 const sourceSaving = ref(false);
 const exportingDiagnostics = ref(false);
-// ACT: 导出诊断日志（不含 API Key）供用户发给维护者排查问题。
+// ACT: 提交诊断日志（不含 API Key）到 GitHub Issue，供维护者排查问题。
 async function exportDiagnostics() {
   exportingDiagnostics.value = true;
   try {
     const { data } = await axios.post<{ data: { fileName: string; content: string } }>("/api/desktop/diagnostics", {}, { timeout: 15000 });
-    const blob = new Blob([data.data.content], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = data.data.fileName;
-    link.click();
-    URL.revokeObjectURL(url);
+    // ACT: 不落本地文件，直接打开 GitHub 新建 Issue 页并预填日志，用户点提交后维护者即可查看。
+    const title = encodeURIComponent(`诊断日志 ${new Date().toLocaleString("zh-CN")}`);
+    const body = encodeURIComponent("```\n" + data.data.content.slice(0, 6000) + "\n```\n\n问题描述（可补充）：");
+    window.open(`${repositoryUrl}/issues/new?title=${title}&body=${body}`, "_blank", "noopener,noreferrer");
   } finally {
     exportingDiagnostics.value = false;
   }
