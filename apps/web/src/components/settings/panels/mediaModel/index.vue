@@ -22,13 +22,13 @@
         <div class="providerFooter">
           <div class="providerMeta">
             <el-tag v-if="item.version" size="small" type="info" effect="plain">v{{ item.version }}</el-tag>
-            <el-tag v-if="upgradeVersion(item)" size="small" type="warning" effect="plain">可升级至 v{{ upgradeVersion(item) }}</el-tag>
+            <el-tag v-if="updateVersion(item)" size="small" type="warning" effect="plain">可更新至 v{{ updateVersion(item) }}</el-tag>
             <el-text size="small" type="info">{{ item.models.length }} 个模型</el-text>
           </div>
           <el-space class="itemActions" wrap>
             <providerCostSettings v-if="!item.loadError" :key="item.id" :providerId="item.id" :providerLabel="item.label" />
-            <el-popconfirm v-if="upgradeVersion(item)" title="升级会用新版代码覆盖此供应商，自行修改的代码和模型不会保留，连接配置保留。确定升级？" width="280" confirmButtonText="升级" cancelButtonText="取消" @confirm="upgradeProvider(item)">
-              <template #reference><el-button text type="warning" :icon="IconArrowUp" :loading="upgradingFile === item.fileName" :disabled="busy || !item.revision">升级</el-button></template>
+            <el-popconfirm v-if="updateVersion(item)" title="更新会替换供应商代码，连接配置和已获取的模型会保留。确定更新？" width="280" confirmButtonText="更新" cancelButtonText="取消" @confirm="updateProvider(item)">
+              <template #reference><el-button text type="warning" :icon="IconArrowUp" :loading="upgradingFile === item.fileName" :disabled="busy || !item.revision">更新</el-button></template>
             </el-popconfirm>
             <el-button v-if="item.modelsUrl" text :icon="IconDownload" :loading="fetchingFile === item.fileName" :disabled="busy || !!item.loadError || !item.revision" @click="fetchModels(item)">获取模型</el-button>
             <el-button text :icon="IconPencil" :disabled="busy || !!item.loadError" @click="editProvider(item)">编辑模型</el-button>
@@ -41,6 +41,8 @@
       </el-card>
     </div>
     <div class="providerActions">
+      <el-button :icon="IconRefresh" :loading="checkingUpdates || updatingAll" :disabled="busy" @click="updateProviders">更新供应商配置</el-button>
+      <el-text v-if="hasProviderUpdates" type="warning">发现供应商配置有新版</el-text>
       <el-button class="addButton" :icon="IconPlus" @click="openAdd">添加供应商</el-button>
     </div>
     <component :is="mediaProviderDialog" v-model="providerDialogVisible" :provider="editingSourceProvider" @added="saveProviderItem" @saved="saveProviderItem" />
@@ -53,18 +55,15 @@ import { translate } from "@toonflow/i18n/vue";
 import axios from "axios";
 import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, ref, shallowRef, type Component } from "vue";
 import { ElMessage } from "element-plus";
-import { IconPlus, IconPencil, IconTrash, IconDownload, IconCode, IconArrowUp } from "@tabler/icons-vue";
+import { IconPlus, IconPencil, IconTrash, IconDownload, IconCode, IconArrowUp, IconRefresh } from "@tabler/icons-vue";
 import type { MediaProvider } from "@toonflow/provider-web/types";
 import { saveSettings } from "@/stores/settings";
 import { invalidateNodeModels } from "@toonflow/nodes-scaffold/nodeAi";
-import { getBuiltinSource, useBuiltinUpgrades } from "@/lib/builtinProviders";
-import { withTerminalConfirm } from "@/lib/pluginInstallConfirmation";
 import toonflowProviderCard from "../../toonflowProviderCard.vue";
 import providerCostSettings from "./providerCostSettings.vue";
 import providerSwitch from "../../providerSwitch.vue";
 
 defineProps<{ visible?: boolean }>();
-const upgradeVersion = useBuiltinUpgrades("media");
 const mediaProviderDialog = shallowRef<Component>();
 const editProviderDialog = shallowRef<Component>();
 const providers = ref<MediaProvider[]>([]);
@@ -76,14 +75,18 @@ const editingSourceProvider = ref<MediaProvider>();
 const deletingFile = ref("");
 const fetchingFile = ref("");
 const upgradingFile = ref("");
-const busy = computed(() => !!fetchingFile.value || !!deletingFile.value || !!upgradingFile.value);
+const checkingUpdates = ref(false);
+const updatingAll = ref(false);
+const providerUpdates = ref<Record<string, { hasUpdate: boolean; latestVersion: string; notice: string }>>({});
+const busy = computed(() => !!fetchingFile.value || !!deletingFile.value || !!upgradingFile.value || checkingUpdates.value || updatingAll.value);
+const hasProviderUpdates = computed(() => Object.values(providerUpdates.value).some(item => item.hasUpdate));
 let loadRequest = 0;
 
 function refreshInstalled(event: WindowEventMap["toonflow:plugin-installed"]) {
   if (event.detail.type === "provider") void loadProviders();
 }
 onMounted(() => {
-  void loadProviders();
+  void loadProviders().then(() => checkProviderUpdates());
   window.addEventListener("toonflow:plugin-installed", refreshInstalled);
 });
 onBeforeUnmount(() => {
@@ -98,6 +101,52 @@ async function loadProviders() {
     if (request === loadRequest) providers.value = data.data;
   } catch (error) {
     if (request === loadRequest) ElMessage.error(axios.isAxiosError(error) ? error.response?.data?.message || error.message : "读取媒体供应商失败");
+  }
+}
+
+function updateVersion(provider: MediaProvider) {
+  const update = providerUpdates.value[provider.id];
+  return update?.hasUpdate ? update.latestVersion : "";
+}
+
+async function checkProviderUpdates() {
+  if (checkingUpdates.value) return;
+  checkingUpdates.value = true;
+  providerUpdates.value = {};
+  try {
+    const { data } = await axios.get<{ data: { id: string; hasUpdate: boolean; latestVersion: string; notice: string }[] }>("/api/providers/media/updates", { timeout: 25000 });
+    providerUpdates.value = Object.fromEntries(data.data.map(item => [item.id, item]));
+  } catch {
+    // ACT: 检查更新失败时保持安静，供应商仍可正常使用。
+  } finally {
+    checkingUpdates.value = false;
+  }
+}
+
+async function updateProviders() {
+  if (checkingUpdates.value || updatingAll.value) return;
+  await checkProviderUpdates();
+  const targets = providers.value.filter(provider => providerUpdates.value[provider.id]?.hasUpdate);
+  if (!targets.length) {
+    ElMessage.info("供应商配置已是最新");
+    return;
+  }
+  updatingAll.value = true;
+  try {
+    let updated = 0;
+    for (const provider of targets) {
+      const { data } = await axios.post<{ data: MediaProvider; message?: string }>("/api/providers/media/update", { id: provider.id }, { timeout: 30000 });
+      if (!data.data) throw new Error(data.message || "更新供应商配置失败");
+      saveProviderItem(data.data);
+      updated++;
+    }
+    invalidateNodeModels("media");
+    await checkProviderUpdates();
+    ElMessage.success(`已更新 ${updated} 个供应商配置，建议重新获取模型`);
+  } catch (error) {
+    ElMessage.error(axios.isAxiosError(error) ? error.response?.data?.message || error.message : error instanceof Error ? error.message : "更新供应商配置失败，请重试");
+  } finally {
+    updatingAll.value = false;
   }
 }
 
@@ -136,23 +185,18 @@ async function fetchModels(provider: MediaProvider) {
   } finally { fetchingFile.value = ""; }
 }
 
-async function upgradeProvider(provider: MediaProvider) {
-  if (provider.id === "toonflow" || busy.value || !provider.revision || !upgradeVersion(provider)) return;
+async function updateProvider(provider: MediaProvider) {
+  if (provider.id === "toonflow" || busy.value || !provider.revision || !updateVersion(provider)) return;
   upgradingFile.value = provider.fileName;
   try {
-    const { source } = await getBuiltinSource<MediaProvider>("media", provider.id);
-    // ACT: 沿用「编辑代码」的保存接口，按 revision 防止覆盖其他地方的修改；连接配置在 settings 中，不受影响。
-    const response = await withTerminalConfirm(allowTerminal => axios.put<{ code: number; data: MediaProvider; message?: string }>("/api/providers/media/save", {
-      fileName: provider.fileName, revision: provider.revision, source, allowTerminal,
-    }, { headers: { "x-toonflow-workspace": "1" } }));
-    if (!response) return;
-    const { data } = response;
-    if (data.code !== 200 || !data.data) throw new Error(data.message || "升级失败，请重试");
+    const { data } = await axios.post<{ data: MediaProvider; message?: string }>("/api/providers/media/update", { id: provider.id }, { timeout: 30000 });
+    if (!data.data) throw new Error(data.message || "更新失败，请重试");
     saveProviderItem(data.data);
     invalidateNodeModels("media");
-    ElMessage.success(`${data.data.label}已更新`);
+    await checkProviderUpdates();
+    ElMessage.success(`${data.data.label}已更新，已保留现有模型列表`);
   } catch (error) {
-    ElMessage.error(axios.isAxiosError(error) ? error.response?.data?.message || error.message : error instanceof Error ? error.message : "升级失败，请重试");
+    ElMessage.error(axios.isAxiosError(error) ? error.response?.data?.message || error.message : error instanceof Error ? error.message : "更新失败，请重试");
   } finally { upgradingFile.value = ""; }
 }
 

@@ -1,0 +1,1585 @@
+type VideoMode =
+  | "singleImage"
+  | "startEndRequired"
+  | "endFrameOptional"
+  | "startFrameOptional"
+  | "text"
+  | (`${"video" | "image" | "audio"}Reference:${number}`)[];
+
+type MediaInput =
+  | { type: "url"; url: string; mimeType?: string; name?: string }
+  | { type: "base64"; data: string; mimeType: string; name?: string }
+  | { type: "binary"; data: Uint8Array; mimeType: string; name?: string };
+
+type MediaAsset = MediaInput & { mediaType: "image" | "video" | "audio" };
+
+type ProviderTaskValue =
+  | null
+  | boolean
+  | number
+  | string
+  | ProviderTaskValue[]
+  | { [key: string]: ProviderTaskValue };
+
+type ProviderTaskData = { [key: string]: ProviderTaskValue };
+
+interface VideoRequest {
+  model: string;
+  prompt: string;
+  mode?: VideoMode;
+  images?: MediaInput[];
+  videos?: MediaInput[];
+  audios?: MediaInput[];
+  firstFrame?: MediaInput;
+  lastFrame?: MediaInput;
+  duration?: number;
+  ratio?: string;
+  resolution?: string;
+  generateAudio?: boolean;
+  watermark?: boolean;
+  other?: Record<string, unknown>;
+}
+
+interface ProviderPriceReference {
+  mimeType: string;
+  sizeBytes: number;
+  width?: number;
+  height?: number;
+  duration?: number;
+  frameRate?: number;
+}
+
+type ProviderPriceRequest =
+  | {
+      type: "video";
+      model: string;
+      prompt: string;
+      mode?: VideoMode;
+      images?: ProviderPriceReference[];
+      videos?: ProviderPriceReference[];
+      audios?: ProviderPriceReference[];
+      firstFrame?: ProviderPriceReference;
+      lastFrame?: ProviderPriceReference;
+      duration?: number;
+      ratio?: string;
+      resolution?: string;
+      generateAudio?: boolean;
+      watermark?: boolean;
+      other?: Record<string, unknown>;
+    }
+  | {
+      type: "image" | "audio";
+      model: string;
+      [key: string]: unknown;
+    };
+
+interface ProviderPrice {
+  price: string;
+  tips: string;
+  totalAmount?: number;
+}
+
+interface ProviderBalance {
+  balance: number;
+  unit: string;
+  keyBalance?: number | null;
+  totalConsumption?: number;
+  totalRecharge?: number;
+}
+
+interface ProviderConfig {
+  apiKey?: string;
+  onlySd?: boolean;
+}
+
+interface ProviderContext {
+  config: ProviderConfig;
+  signal?: AbortSignal;
+  saveTaskData?: (data: ProviderTaskData) => Promise<void>;
+  tool: {
+    fetch: typeof globalThis.fetch;
+    errorMessage(value: unknown): string;
+  };
+}
+
+type PricingRule =
+  | { type: "fixed"; credits: number }
+  | { type: "per_resolution"; rates: Record<string, number> }
+  | { type: "per_second"; rates: Record<string, number> }
+  | { type: "unknown" };
+
+interface ModelSpec {
+  label: string;
+  resolutions: readonly string[];
+  defaultResolution: string;
+  durations: readonly number[];
+  defaultDuration: number;
+  ratios: readonly string[];
+  maxImages: number;
+  maxPrompt: number;
+  pricing: PricingRule;
+}
+
+interface DynamicCatalogCache {
+  expiresAt: number;
+  apiKeyHash: string;
+  specs: Record<string, ModelSpec>;
+  nonVideoModels: Record<string, { label: string; modality: string }>;
+}
+
+const BASE_URL = "https://chengfengdu.icu";
+const MAX_ASSET_BYTES = 15 * 1024 * 1024;
+const REQUEST_TIMEOUT_MS = 120_000;
+const QUERY_TIMEOUT_MS = 30_000;
+const DOWNLOAD_TIMEOUT_MS = 600_000;
+const POLL_INTERVAL_MS = 5_000;
+const MAX_WAIT_MS = 45 * 60 * 1000;
+const DYNAMIC_CATALOG_TTL_MS = 5 * 60 * 1000;
+
+let dynamicCatalogCache: DynamicCatalogCache | null = null;
+
+function intRange(min: number, max: number): number[] {
+  const list: number[] = [];
+  for (let i = min; i <= max; i++) {
+    list.push(i);
+  }
+  return list;
+}
+
+const MODEL_SPECS: Record<string, ModelSpec> = {
+  "seedance-2.0-mini-s2": {
+    label: "按条-Seedance-2.0-mini-480",
+    resolutions: ["480p"],
+    defaultResolution: "480p",
+    durations: intRange(4, 15),
+    defaultDuration: 5,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxImages: 9,
+    maxPrompt: 8000,
+    pricing: {"type": "fixed", "credits": 30},
+  },
+  "seedance2.0-mini": {
+    label: "按秒-Seedance2.0-mini",
+    resolutions: ["480p", "720p"],
+    defaultResolution: "480p",
+    durations: intRange(4, 15),
+    defaultDuration: 4,
+    ratios: ["16:9", "9:16", "1:1"],
+    maxImages: 9,
+    maxPrompt: 8000,
+    pricing: {"type": "per_second", "rates": {"480P": 8, "720P": 15}},
+  },
+  "seedance2.0-933": {
+    label: "按秒-Seedance2.0-满血",
+    resolutions: ["480p", "720p", "1080p"],
+    defaultResolution: "480p",
+    durations: intRange(4, 15),
+    defaultDuration: 5,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxImages: 9,
+    maxPrompt: 8000,
+    pricing: {"type": "per_second", "rates": {"480p": 9, "720p": 18, "1080p": 32}},
+  },
+  "seedance-2.0-mini-s3": {
+    label: "按条-Seedance-2.0-mini-720",
+    resolutions: ["720p"],
+    defaultResolution: "720p",
+    durations: intRange(4, 15),
+    defaultDuration: 5,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxImages: 9,
+    maxPrompt: 8000,
+    pricing: {"type": "fixed", "credits": 50},
+  },
+  "seedance-2.0-fast": {
+    label: "按条-Seedance-2.0-fast-480",
+    resolutions: ["480p"],
+    defaultResolution: "480p",
+    durations: intRange(4, 15),
+    defaultDuration: 5,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxImages: 9,
+    maxPrompt: 8000,
+    pricing: {"type": "fixed", "credits": 50},
+  },
+  "seedance-2.6-flash": {
+    label: "按秒-Seedance 2.6-flash",
+    resolutions: ["720p", "1080p"],
+    defaultResolution: "720p",
+    durations: intRange(4, 30),
+    defaultDuration: 5,
+    ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+    maxImages: 30,
+    maxPrompt: 8000,
+    pricing: {"type": "per_second", "rates": {"720p": 13, "1080p": 35}},
+  },
+  "seedance_v2.0_fast": {
+    label: "按条- 2.0 快速-长期稳定",
+    resolutions: ["720p"],
+    defaultResolution: "720p",
+    durations: intRange(4, 15),
+    defaultDuration: 15,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxImages: 9,
+    maxPrompt: 45000,
+    pricing: {"type": "fixed", "credits": 90},
+  },
+  "seedance2.0-903": {
+    label: "按条-Seedance2.0",
+    resolutions: ["720p"],
+    defaultResolution: "720p",
+    durations: intRange(4, 15),
+    defaultDuration: 15,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxImages: 9,
+    maxPrompt: 8000,
+    pricing: {"type": "fixed", "credits": 150},
+  },
+  "seedance-2.0-720p": {
+    label: "2.0 Fast",
+    resolutions: ["720p"],
+    defaultResolution: "720p",
+    durations: [4, 5, 10, 15],
+    defaultDuration: 15,
+    ratios: ["9:16"],
+    maxImages: 9,
+    maxPrompt: 20000,
+    pricing: {"type": "fixed", "credits": 150},
+  },
+  "seedance-2.6-1005": {
+    label: "按条-Seedance 2.6-flash-限时特惠",
+    resolutions: ["720p"],
+    defaultResolution: "720p",
+    durations: intRange(4, 30),
+    defaultDuration: 5,
+    ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+    maxImages: 10,
+    maxPrompt: 8000,
+    pricing: {"type": "fixed", "credits": 285},
+  },
+  "seedance2.5-flash": {
+    label: "按条-Seedance2.5-flash",
+    resolutions: ["720p"],
+    defaultResolution: "720p",
+    durations: intRange(4, 30),
+    defaultDuration: 5,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxImages: 10,
+    maxPrompt: 8000,
+    pricing: {"type": "fixed", "credits": 310},
+  },
+  "seedance2.5-flash-s2": {
+    label: "按条-Seedance2.5-flash (s2)",
+    resolutions: ["720p"],
+    defaultResolution: "720p",
+    durations: intRange(4, 30),
+    defaultDuration: 5,
+    ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+    maxImages: 10,
+    maxPrompt: 8000,
+    pricing: {"type": "fixed", "credits": 320},
+  },
+  "maia-seedance-2.6-line3": {
+    label: "按条-Seedance 2.6 · 720P",
+    resolutions: ["720p"],
+    defaultResolution: "720p",
+    durations: [4, 5, 10, 15, 20, 30],
+    defaultDuration: 5,
+    ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+    maxImages: 10,
+    maxPrompt: 15000,
+    pricing: {"type": "fixed", "credits": 398},
+  },
+  "seedance_v2.5_full": {
+    label: "按条- 2.5 满参（满血）-长期稳定",
+    resolutions: ["720p", "1080p", "2k", "4k"],
+    defaultResolution: "720p",
+    durations: intRange(5, 30),
+    defaultDuration: 30,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxImages: 30,
+    maxPrompt: 45000,
+    pricing: {"type": "per_resolution", "rates": {"720p": 398, "1080p": 580, "2k": 690, "4k": 850}},
+  },
+  "seedance_v2.5": {
+    label: "按条-2.5（满血）-长期稳定",
+    resolutions: ["720p", "1080p", "2k", "4k"],
+    defaultResolution: "720p",
+    durations: intRange(4, 30),
+    defaultDuration: 30,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxImages: 30,
+    maxPrompt: 45000,
+    pricing: {"type": "per_resolution", "rates": {"720p": 398, "1080p": 580, "2k": 690, "4k": 850}},
+  },
+  "seedance-2.5-max": {
+    label: "Seedance2.5-满血",
+    resolutions: ["720p", "1080p", "2k", "4k", "2160p"],
+    defaultResolution: "720p",
+    durations: [4, 5, 10, 15, 20, 30],
+    defaultDuration: 15,
+    ratios: ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9", "adaptive"],
+    maxImages: 30,
+    maxPrompt: 20000,
+    pricing: {"type": "per_resolution", "rates": {"720p": 500, "1080p": 650, "2k": 800, "4k": 900, "2160p": 900}},
+  },
+  "capella-seedance-2.5-full": {
+    label: "2.5 · 满血满参考稳定",
+    resolutions: ["720p"],
+    defaultResolution: "720p",
+    durations: [5, 8, 10, 15, 20, 30],
+    defaultDuration: 5,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxImages: 30,
+    maxPrompt: 8000,
+    pricing: {"type": "fixed", "credits": 650},
+  },
+};
+
+function createTimeoutSignal(timeoutMs: number, parentSignal?: AbortSignal): AbortSignal {
+  parentSignal?.throwIfAborted();
+  return parentSignal
+    ? AbortSignal.any([AbortSignal.timeout(timeoutMs), parentSignal])
+    : AbortSignal.timeout(timeoutMs);
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error("操作已取消"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function markTaskFailed(message: string): Error {
+  return Object.assign(new Error(message), { code: "MEDIA_TASK_FAILED" });
+}
+
+function requireApiKey(config: ProviderConfig): string {
+  const apiKey = config?.apiKey?.trim().replace(/^Bearer\s+/i, "");
+  if (!apiKey) {
+    throw new Error("请先在乘风渡AI供应商设置中填写 API Key");
+  }
+  return apiKey;
+}
+
+function formatHttpError(
+  ctx: ProviderContext,
+  status: number,
+  body: unknown,
+  fallbackPrefix: string,
+): string {
+  const detail = ctx.tool.errorMessage(body)?.trim();
+  let statusHint = "";
+  if (status === 401) statusHint = "API Key 无效或缺失";
+  else if (status === 402) statusHint = "账户可用积分不足";
+  else if (status === 403) statusHint = "API Key 已停用或无权访问该资源";
+  else if (status === 409) statusHint = "价格版本已变更或任务状态冲突";
+  else if (status === 410) statusHint = "成品文件已超过 24 小时保留期并被自动清理";
+  else if (status === 429) statusHint = "已达到该 API Key 设定的每日积分上限";
+  else if (status === 503) statusHint = "平台对外 API 或当前模型正在维护中";
+
+  const parts = [fallbackPrefix + ` (HTTP ${status})`];
+  if (statusHint) parts.push(statusHint);
+  if (detail && detail !== String(status) && !parts.some((p) => p.includes(detail))) {
+    parts.push(detail);
+  }
+  return parts.join("：");
+}
+
+async function readResponsePayload(response: Response): Promise<unknown> {
+  const text = await response.text();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+function lookupRate(rates: Record<string, number>, key: string): number | undefined {
+  const exact = rates[key];
+  if (typeof exact === "number" && Number.isFinite(exact)) {
+    return exact;
+  }
+  const lower = key.toLowerCase();
+  for (const [k, v] of Object.entries(rates)) {
+    if (k.toLowerCase() === lower && typeof v === "number" && Number.isFinite(v)) {
+      return v;
+    }
+  }
+  return undefined;
+}
+
+function parseCatalogPricing(item: Record<string, unknown>, resolutions: string[]): PricingRule {
+  const rule =
+    item.pricing_rule && typeof item.pricing_rule === "object"
+      ? (item.pricing_rule as Record<string, unknown>)
+      : null;
+  if (!rule) return { type: "unknown" };
+
+  if (rule.type === "fixed" && typeof rule.credits === "number" && Number.isFinite(rule.credits)) {
+    return { type: "fixed", credits: rule.credits };
+  }
+
+  const rawMap =
+    rule.map && typeof rule.map === "object" ? (rule.map as Record<string, unknown>) : null;
+  const rates: Record<string, number> = {};
+  if (rawMap) {
+    for (const [key, val] of Object.entries(rawMap)) {
+      if (typeof val === "number" && Number.isFinite(val)) {
+        rates[key] = val;
+      }
+    }
+  }
+
+  if (rule.type === "tier" && Object.keys(rates).length > 0) {
+    return { type: "per_resolution", rates };
+  }
+
+  if (rule.type === "per_unit" && rule.field === "duration") {
+    if (Object.keys(rates).length > 0) {
+      return { type: "per_second", rates };
+    }
+    if (typeof rule.unitCredits === "number" && Number.isFinite(rule.unitCredits)) {
+      for (const res of resolutions) {
+        rates[res] = rule.unitCredits;
+      }
+      if (Object.keys(rates).length > 0) {
+        return { type: "per_second", rates };
+      }
+    }
+  }
+
+  return { type: "unknown" };
+}
+
+function parseCatalogEntryToSpec(item: Record<string, unknown>): ModelSpec | null {
+  const id = typeof item.id === "string" ? item.id.trim() : "";
+  if (!id) return null;
+  const label =
+    typeof item.display_name === "string" && item.display_name.trim()
+      ? item.display_name.trim()
+      : id;
+  const caps =
+    item.capabilities && typeof item.capabilities === "object"
+      ? (item.capabilities as Record<string, unknown>)
+      : {};
+
+  const resolutions = Array.isArray(caps.resolutions)
+    ? caps.resolutions.filter((v): v is string => typeof v === "string" && v.trim() !== "")
+    : [];
+  const defaultResolution =
+    typeof caps.default_resolution === "string" && caps.default_resolution.trim()
+      ? caps.default_resolution.trim()
+      : resolutions[0] ?? "";
+
+  const ratios = Array.isArray(caps.ratios)
+    ? caps.ratios.filter((v): v is string => typeof v === "string" && v.trim() !== "")
+    : [];
+
+  const durObj =
+    caps.duration && typeof caps.duration === "object"
+      ? (caps.duration as Record<string, unknown>)
+      : {};
+  const minDur = typeof durObj.min === "number" && Number.isInteger(durObj.min) ? durObj.min : 0;
+  const maxDur = typeof durObj.max === "number" && Number.isInteger(durObj.max) ? durObj.max : 0;
+  const rawOptions = Array.isArray(durObj.options)
+    ? durObj.options.filter((v): v is number => typeof v === "number" && Number.isInteger(v))
+    : [];
+
+  let durations: number[] = [];
+  if (rawOptions.length > 0) {
+    durations = rawOptions;
+  } else if (minDur > 0 && maxDur >= minDur) {
+    durations = intRange(minDur, maxDur);
+  }
+
+  const defaultDuration =
+    typeof durObj.default === "number" && Number.isInteger(durObj.default)
+      ? durObj.default
+      : durations[0] ?? 5;
+
+  const maxImages =
+    typeof caps.max_images === "number" && Number.isFinite(caps.max_images) && caps.max_images >= 0
+      ? Math.floor(caps.max_images)
+      : 0;
+  const maxPrompt =
+    typeof caps.max_prompt === "number" && Number.isFinite(caps.max_prompt) && caps.max_prompt > 0
+      ? Math.floor(caps.max_prompt)
+      : 0;
+
+  return {
+    label,
+    resolutions,
+    defaultResolution,
+    durations,
+    defaultDuration,
+    ratios,
+    maxImages,
+    maxPrompt,
+    pricing: parseCatalogPricing(item, resolutions),
+  };
+}
+
+async function fetchDynamicCatalog(
+  ctx: ProviderContext,
+  apiKey?: string,
+): Promise<DynamicCatalogCache> {
+  const apiKeyHash = apiKey ? Bun.hash(apiKey).toString() : "public";
+  if (dynamicCatalogCache && dynamicCatalogCache.apiKeyHash === apiKeyHash && Date.now() < dynamicCatalogCache.expiresAt) {
+    return dynamicCatalogCache;
+  }
+
+  const url = apiKey ? `${BASE_URL}/v1/models` : `${BASE_URL}/public/api-catalog`;
+  const headers: Record<string, string> = apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
+  const response = await ctx.tool.fetch(url, {
+    method: "GET",
+    headers,
+    signal: createTimeoutSignal(QUERY_TIMEOUT_MS, ctx.signal),
+  });
+  const payload = await readResponsePayload(response);
+  if (!response.ok || !payload || typeof payload !== "object") {
+    throw new Error(formatHttpError(ctx, response.status, payload, "获取最新模型目录失败"));
+  }
+
+  const dataList = Array.isArray((payload as Record<string, unknown>).data)
+    ? ((payload as Record<string, unknown>).data as unknown[])
+    : [];
+
+  const specs: Record<string, ModelSpec> = {};
+  const nonVideoModels: Record<string, { label: string; modality: string }> = {};
+
+  for (const raw of dataList) {
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw as Record<string, unknown>;
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    if (!id) continue;
+    const modality = typeof item.modality === "string" ? item.modality.trim().toLowerCase() : "video";
+    const label =
+      typeof item.display_name === "string" && item.display_name.trim()
+        ? item.display_name.trim()
+        : id;
+    if (modality !== "video") {
+      nonVideoModels[id] = { label, modality };
+      continue;
+    }
+    const parsed = parseCatalogEntryToSpec(item);
+    if (parsed) {
+      specs[id] = parsed;
+    }
+  }
+
+  dynamicCatalogCache = {
+    apiKeyHash,
+    expiresAt: Date.now() + DYNAMIC_CATALOG_TTL_MS,
+    specs,
+    nonVideoModels,
+  };
+  return dynamicCatalogCache;
+}
+
+async function getModelSpec(
+  ctx: ProviderContext,
+  modelId: string,
+  apiKey?: string,
+): Promise<ModelSpec> {
+  const staticSpec = MODEL_SPECS[modelId];
+  if (staticSpec) {
+    return staticSpec;
+  }
+
+  const catalog = await fetchDynamicCatalog(ctx, apiKey);
+  const nonVideo = catalog.nonVideoModels[modelId];
+  if (nonVideo) {
+    throw new Error(`模型「${nonVideo.label}」为 ${nonVideo.modality} 类型，当前供应商暂仅支持视频生成`);
+  }
+  const dynamicSpec = catalog.specs[modelId];
+  if (!dynamicSpec) {
+    throw new Error(`不支持的模型：${modelId}（请先在供应商设置中点击获取最新模型刷新列表）`);
+  }
+  return dynamicSpec;
+}
+
+function applySpecConstraints(
+  spec: ModelSpec,
+  reqDuration?: number,
+  reqResolution?: string,
+  reqRatio?: string,
+): { spec: ModelSpec; duration?: number; resolution?: string; ratio?: string } {
+  let resolution: string | undefined = spec.defaultResolution || undefined;
+  if (reqResolution !== undefined && reqResolution.trim() !== "") {
+    if (spec.resolutions.length > 0) {
+      const matched = spec.resolutions.find(
+        (item) => item.toLowerCase() === reqResolution.trim().toLowerCase(),
+      );
+      if (!matched) {
+        throw new Error(
+          `模型「${spec.label}」不支持分辨率 ${reqResolution}，可选值：${spec.resolutions.join("、")}`,
+        );
+      }
+      resolution = matched;
+    } else {
+      resolution = reqResolution.trim();
+    }
+  }
+
+  const duration = reqDuration ?? spec.defaultDuration;
+  if (
+    spec.durations.length > 0 &&
+    (!Number.isInteger(duration) || !spec.durations.includes(duration))
+  ) {
+    throw new Error(`模型「${spec.label}」不支持时长 ${String(reqDuration)} 秒`);
+  }
+
+  let ratio: string | undefined = spec.ratios[0];
+  if (reqRatio !== undefined && reqRatio.trim() !== "") {
+    const cleanRatio = reqRatio.trim();
+    if (spec.ratios.length > 0 && !spec.ratios.includes(cleanRatio)) {
+      throw new Error(
+        `模型「${spec.label}」不支持画面比例 ${cleanRatio}，可选值：${spec.ratios.join("、")}`,
+      );
+    }
+    ratio = cleanRatio;
+  }
+
+  return { spec, duration, resolution, ratio };
+}
+
+function estimateLocalCredits(
+  spec: ModelSpec,
+  duration?: number,
+  resolution?: string,
+): number | null {
+  if (spec.pricing.type === "fixed") {
+    return spec.pricing.credits;
+  }
+  if (spec.pricing.type === "per_resolution" && resolution) {
+    const value = lookupRate(spec.pricing.rates, resolution);
+    return value ?? null;
+  }
+  if (spec.pricing.type === "per_second" && resolution && typeof duration === "number") {
+    const perSec = lookupRate(spec.pricing.rates, resolution);
+    return perSec !== undefined ? perSec * duration : null;
+  }
+  return null;
+}
+
+function isPublicHttpUrl(rawUrl: string): boolean {
+  if (!URL.canParse(rawUrl)) return false;
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    !host ||
+    host === "localhost" ||
+    host === "0.0.0.0" ||
+    host === "::1" ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal")
+  ) {
+    return false;
+  }
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (
+      a === 10 ||
+      a === 127 ||
+      a === 0 ||
+      (a === 169 && b === 254) ||
+      (a === 192 && b === 168) ||
+      (a === 172 && b >= 16 && b <= 31)
+    ) {
+      return false;
+    }
+  }
+  if (host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:")) {
+    return false;
+  }
+  return true;
+}
+
+function inferImageExtension(mimeType?: string, fileName?: string): string {
+  if (fileName) {
+    const dotIndex = fileName.lastIndexOf(".");
+    if (dotIndex > 0) {
+      const ext = fileName.slice(dotIndex + 1).toLowerCase();
+      if (["png", "jpg", "jpeg", "webp", "gif", "bmp"].includes(ext)) {
+        return ext;
+      }
+    }
+  }
+  const lower = (mimeType ?? "").toLowerCase();
+  if (lower.includes("jpeg") || lower.includes("jpg")) return "jpg";
+  if (lower.includes("webp")) return "webp";
+  if (lower.includes("gif")) return "gif";
+  if (lower.includes("bmp")) return "bmp";
+  return "png";
+}
+
+function buildAssetFileName(index: number, mimeType?: string, rawName?: string): string {
+  const ext = inferImageExtension(mimeType, rawName);
+  const trimmed = rawName?.trim().replace(/[\\/:*?"<>|]/g, "_");
+  if (trimmed) {
+    return /\.[a-zA-Z0-9]+$/.test(trimmed) ? trimmed : `${trimmed}.${ext}`;
+  }
+  return `reference_${index + 1}.${ext}`;
+}
+
+async function uploadReferenceAsset(
+  ctx: ProviderContext,
+  apiKey: string,
+  input: MediaInput,
+  index: number,
+): Promise<string> {
+  let base64Data = "";
+  let fileName = "";
+
+  if (input.type === "binary") {
+    if (input.data.byteLength === 0) {
+      throw new Error(`第 ${index + 1} 张参考图片内容为空`);
+    }
+    if (input.data.byteLength > MAX_ASSET_BYTES) {
+      throw new Error(`第 ${index + 1} 张参考图片超过 15MB 上限`);
+    }
+    base64Data = Buffer.from(input.data).toString("base64");
+    fileName = buildAssetFileName(index, input.mimeType, input.name);
+  } else if (input.type === "base64") {
+    let rawBase64 = input.data.trim();
+    let detectedMime = input.mimeType;
+    const dataUrlMatch = /^data:([^;]+);base64,([\s\S]+)$/i.exec(rawBase64);
+    if (dataUrlMatch) {
+      detectedMime = detectedMime || dataUrlMatch[1];
+      rawBase64 = dataUrlMatch[2].trim();
+    }
+    const bytes = Buffer.from(rawBase64, "base64");
+    if (bytes.byteLength === 0) {
+      throw new Error(`第 ${index + 1} 张参考图片 Base64 数据无效`);
+    }
+    if (bytes.byteLength > MAX_ASSET_BYTES) {
+      throw new Error(`第 ${index + 1} 张参考图片超过 15MB 上限`);
+    }
+    base64Data = bytes.toString("base64");
+    fileName = buildAssetFileName(index, detectedMime, input.name);
+  } else {
+    const fetchResp = await ctx.tool.fetch(input.url, {
+      method: "GET",
+      signal: createTimeoutSignal(REQUEST_TIMEOUT_MS, ctx.signal),
+    });
+    if (!fetchResp.ok) {
+      throw new Error(`读取第 ${index + 1} 张参考图片失败 (HTTP ${fetchResp.status})`);
+    }
+    const arrayBuf = await fetchResp.arrayBuffer();
+    if (arrayBuf.byteLength === 0) {
+      throw new Error(`第 ${index + 1} 张参考图片内容为空`);
+    }
+    if (arrayBuf.byteLength > MAX_ASSET_BYTES) {
+      throw new Error(`第 ${index + 1} 张参考图片超过 15MB 上限`);
+    }
+    const respMime = fetchResp.headers.get("content-type") ?? input.mimeType;
+    base64Data = Buffer.from(arrayBuf).toString("base64");
+    fileName = buildAssetFileName(index, respMime, input.name);
+  }
+
+  const response = await ctx.tool.fetch(`${BASE_URL}/v1/assets`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      name: fileName,
+      base64: base64Data,
+    }),
+    signal: createTimeoutSignal(REQUEST_TIMEOUT_MS, ctx.signal),
+  });
+
+  const payload = await readResponsePayload(response);
+  if (!response.ok) {
+    throw new Error(formatHttpError(ctx, response.status, payload, "上传参考图片失败"));
+  }
+
+  const obj = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
+  const assetObj =
+    obj && obj.asset && typeof obj.asset === "object"
+      ? (obj.asset as Record<string, unknown>)
+      : null;
+  const assetId =
+    (typeof assetObj?.id === "string" && assetObj.id.trim()) ||
+    (typeof obj?.id === "string" && obj.id.trim()) ||
+    "";
+  if (!assetId) {
+    throw new Error("上传参考图片成功，但接口未返回有效的素材 ID");
+  }
+  return assetId;
+}
+
+function collectReferenceInputs(request: VideoRequest, spec: ModelSpec): MediaInput[] {
+  if (request.lastFrame) {
+    throw new Error("乘风渡AI当前开放 API 未提供独立尾帧字段，请使用单图生视频或多图参考模式");
+  }
+  if (request.videos?.length) {
+    throw new Error("乘风渡AI当前开放 API 仅开放参考图片参数，暂不支持传入参考视频");
+  }
+  if (request.audios?.length) {
+    throw new Error("乘风渡AI当前开放 API 仅开放参考图片参数，暂不支持传入参考音频");
+  }
+  if (
+    request.mode === "startEndRequired" ||
+    request.mode === "endFrameOptional" ||
+    request.mode === "startFrameOptional"
+  ) {
+    throw new Error("当前供应商仅支持文生视频、单图生视频与多图参考模式");
+  }
+
+  if (request.mode === "text") {
+    if (request.firstFrame || request.images?.length) {
+      throw new Error("文生视频模式不支持传入参考图片，请切换为图生视频或多图参考模式");
+    }
+    return [];
+  }
+
+  if (spec.maxImages === 0) {
+    if (
+      request.firstFrame ||
+      request.images?.length ||
+      request.mode === "singleImage" ||
+      Array.isArray(request.mode)
+    ) {
+      throw new Error(`模型「${spec.label}」仅支持文生视频，不支持传入参考图片`);
+    }
+    return [];
+  }
+
+  if (request.mode === "singleImage") {
+    if (request.firstFrame && request.images?.length) {
+      throw new Error("单图生视频模式仅支持传入 1 张参考图片");
+    }
+    if (request.images && request.images.length > 1) {
+      throw new Error("单图生视频模式仅支持 1 张图片，多张参考图请切换为多图参考模式");
+    }
+    const single = request.firstFrame ?? request.images?.[0];
+    if (!single) {
+      throw new Error("单图生视频模式请提供 1 张参考图片");
+    }
+    return [single];
+  }
+
+  const combined: MediaInput[] = [
+    ...(request.firstFrame ? [request.firstFrame] : []),
+    ...(request.images ?? []),
+  ];
+
+  if (Array.isArray(request.mode)) {
+    if (combined.length === 0) {
+      throw new Error("多图参考模式请至少提供 1 张参考图片");
+    }
+  }
+
+  if (combined.length > spec.maxImages) {
+    throw new Error(`模型「${spec.label}」最多支持 ${spec.maxImages} 张参考图片`);
+  }
+
+  return combined;
+}
+
+async function prepareReferenceFields(
+  ctx: ProviderContext,
+  apiKey: string,
+  inputs: MediaInput[],
+): Promise<{ reference_images?: string[]; reference_asset_ids?: string[] }> {
+  if (inputs.length === 0) {
+    return {};
+  }
+
+  const allPublicUrls = inputs.every(
+    (item): item is { type: "url"; url: string; mimeType?: string; name?: string } =>
+      item.type === "url" && isPublicHttpUrl(item.url),
+  );
+  if (allPublicUrls) {
+    return {
+      reference_images: inputs.map((item) => item.url),
+    };
+  }
+
+  const assetIds: string[] = [];
+  try {
+    for (let i = 0; i < inputs.length; i++) assetIds.push(await uploadReferenceAsset(ctx, apiKey, inputs[i], i));
+  } catch (error) {
+    ctx.signal?.throwIfAborted();
+    const detail = error instanceof Error ? error.message : String(error);
+    if (/HTTP (401|402|403|429)/.test(detail)) throw error;
+    throw new Error("参考图片转存失败，请先在本地上传图片后重试。" + detail);
+  }
+  return { reference_asset_ids: assetIds };
+}
+
+function extractTaskFailureMessage(ctx: ProviderContext, task: Record<string, unknown>): string {
+  const errField = task.error;
+  let detail = "";
+  if (typeof errField === "string") {
+    detail = errField.trim();
+  } else if (errField && typeof errField === "object") {
+    detail = ctx.tool.errorMessage(errField)?.trim() ?? "";
+  }
+  if (!detail && typeof task.failure_reason === "string") {
+    detail = task.failure_reason.trim();
+  }
+  if (!detail && typeof task.message === "string") {
+    detail = task.message.trim();
+  }
+
+  const billing =
+    task.billing && typeof task.billing === "object"
+      ? (task.billing as Record<string, unknown>)
+      : null;
+  const refundedNote = billing?.refunded === true ? "（冻结积分已退还）" : "";
+  return (detail ? `视频生成失败：${detail}` : "视频生成任务失败") + refundedNote;
+}
+
+async function downloadCompletedVideo(
+  ctx: ProviderContext,
+  apiKey: string,
+  taskId: string,
+): Promise<MediaAsset[]> {
+  const url = `${BASE_URL}/v1/videos/${encodeURIComponent(taskId)}/content?download=1`;
+  const response = await ctx.tool.fetch(url, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+    },
+    signal: createTimeoutSignal(DOWNLOAD_TIMEOUT_MS, ctx.signal),
+  });
+
+  if (!response.ok) {
+    const payload = await readResponsePayload(response);
+    const message = formatHttpError(ctx, response.status, payload, "下载生成视频失败");
+    if (response.status === 410 || response.status === 404) {
+      throw markTaskFailed(message);
+    }
+    throw new Error(message);
+  }
+
+  const buffer = await response.arrayBuffer();
+  if (buffer.byteLength === 0) {
+    throw new Error("下载生成视频失败：返回文件为空");
+  }
+
+  const rawContentType = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (!rawContentType.startsWith("video/") && rawContentType !== "application/octet-stream") {
+    throw new Error("下载生成视频失败：响应类型 " + rawContentType + " 不是视频文件");
+  }
+  const mimeType = rawContentType.startsWith("video/") ? rawContentType : "video/mp4";
+
+  ctx.signal?.throwIfAborted();
+  return [
+    {
+      mediaType: "video",
+      type: "binary",
+      data: new Uint8Array(buffer),
+      mimeType,
+      name: `${taskId}.mp4`,
+    },
+  ];
+}
+
+async function pollAndDownloadVideo(
+  ctx: ProviderContext,
+  apiKey: string,
+  taskId: string,
+): Promise<MediaAsset[]> {
+  const deadline = Date.now() + MAX_WAIT_MS;
+  const statusUrl = `${BASE_URL}/v1/videos/${encodeURIComponent(taskId)}`;
+
+  while (true) {
+    ctx.signal?.throwIfAborted();
+    if (Date.now() >= deadline) {
+      throw new Error(`等待视频生成超时（任务 ID：${taskId}），稍后可恢复任务继续查询`);
+    }
+
+    let response: Response;
+    try {
+    response = await ctx.tool.fetch(statusUrl, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+      },
+      signal: createTimeoutSignal(QUERY_TIMEOUT_MS, ctx.signal),
+    });
+    } catch {
+      ctx.signal?.throwIfAborted();
+      await sleep(POLL_INTERVAL_MS, ctx.signal);
+      continue;
+    }
+
+    let payload: unknown;
+    try {
+      payload = await readResponsePayload(response);
+    } catch {
+      ctx.signal?.throwIfAborted();
+      await sleep(POLL_INTERVAL_MS, ctx.signal);
+      continue;
+    }
+    if (!response.ok) {
+      const message = formatHttpError(ctx, response.status, payload, "查询视频任务状态失败");
+      if (response.status === 404 || response.status === 410) {
+        throw markTaskFailed(message);
+      }
+      if (response.status === 401 || response.status === 403) throw new Error(message);
+      if (response.status === 429 || response.status >= 500) {
+        await sleep(POLL_INTERVAL_MS, ctx.signal);
+        continue;
+      }
+      throw new Error(message);
+    }
+
+    if (!payload || typeof payload !== "object") {
+      throw new Error("查询视频任务状态返回格式异常");
+    }
+
+    const task = payload as Record<string, unknown>;
+    const status = typeof task.status === "string" ? task.status.trim() : "";
+
+    if (status === "completed") {
+      return await downloadCompletedVideo(ctx, apiKey, taskId);
+    }
+
+    if (
+      status === "failed" || status === "failure" || status === "error" || status === "rejected" ||
+      status === "cancelled" ||
+      status === "canceled" ||
+      status === "expired"
+    ) {
+      throw markTaskFailed(extractTaskFailureMessage(ctx, task));
+    }
+
+    if (status !== "queued" && status !== "processing" && status !== "needs_review") {
+      throw new Error(`视频任务返回未知状态：${status || "空"}`);
+    }
+
+    await sleep(POLL_INTERVAL_MS, ctx.signal);
+  }
+}
+
+export default {
+  id: "chengfengdu",
+  label: "乘风渡AI",
+  version: "2.6.4",
+  apiUrl: "https://chengfengdu.icu",
+  modelsUrl: "https://chengfengdu.icu/public/api-catalog",
+  transformModels(this: ProviderContext, payload: unknown) {
+    const data = (payload as { data?: unknown })?.data;
+    if (!Array.isArray(data)) return payload;
+    const cleanStrings = (value: unknown): string[] => [...new Set(
+      (Array.isArray(value) ? value : [])
+        .filter((item): item is string => typeof item === "string" && !!item.trim())
+        .map(item => item.trim()),
+    )];
+    const models: Record<string, unknown>[] = [];
+    const seenIds = new Set<string>();
+    for (const raw of data) {
+      const item = raw as Record<string, unknown>;
+      if (!item || item.modality !== "video") continue;
+      if (this.config.onlySd === true && ![item.series, item.id, item.display_name]
+        .some(value => typeof value === "string" && /seedance|seedence|\bsd\b/i.test(value))) continue;
+      const id = typeof item.id === "string" ? item.id.trim() : "";
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      const capabilities = (item.capabilities ?? {}) as Record<string, unknown>;
+      const maxImages = Math.max(0, Math.floor(Number(capabilities.max_images) || 0));
+      const mode = maxImages === 0 ? ["text"]
+        : maxImages === 1 ? ["text", "singleImage"]
+        : ["text", "singleImage", [`imageReference:${maxImages}`]];
+      const duration = (capabilities.duration ?? {}) as Record<string, unknown>;
+      let baseDuration = [...new Set(
+        (Array.isArray(duration.options) ? duration.options : [])
+          .filter((value): value is number => Number.isInteger(value) && value > 0),
+      )].sort((a, b) => a - b);
+      if (!baseDuration.length && Number.isInteger(duration.min) && Number.isInteger(duration.max)
+        && (duration.min as number) > 0 && (duration.max as number) >= (duration.min as number)) {
+        baseDuration = Array.from(
+          { length: (duration.max as number) - (duration.min as number) + 1 },
+          (_, index) => (duration.min as number) + index,
+        );
+      }
+      const ratios = cleanStrings(capabilities.ratios);
+      const rangeByResolution = new Map(
+        Object.entries((capabilities.duration_by_resolution ?? {}) as Record<string, { min?: unknown; max?: unknown }>)
+          .filter(([, range]) => Number.isInteger(range?.min) && Number.isInteger(range?.max))
+          .map(([key, range]) => [key.trim().toLowerCase(), range as { min: number; max: number }]),
+      );
+      const groups = new Map<string, { duration: number[]; resolution: string[] }>();
+      for (const resolution of cleanStrings(capabilities.resolutions)) {
+        const range = rangeByResolution.get(resolution.toLowerCase());
+        const filtered = range ? baseDuration.filter(value => value >= range.min && value <= range.max) : baseDuration;
+        const durations = filtered.length ? filtered
+          : range ? Array.from({ length: range.max - range.min + 1 }, (_, index) => range.min + index)
+          : baseDuration;
+        const key = durations.join(",");
+        if (!groups.has(key)) groups.set(key, { duration: durations, resolution: [] });
+        groups.get(key)!.resolution.push(resolution);
+      }
+      if (!groups.size && baseDuration.length) {
+        groups.set(baseDuration.join(","), { duration: baseDuration, resolution: [] });
+      }
+      models.push({
+        id,
+        label: (typeof item.display_name === "string" && item.display_name.trim()) || id,
+        type: "video",
+        modelInfo: {
+          mode,
+          durationResolutionMap: [...groups.values()]
+            .filter(row => row.duration.length)
+            .map(row => ({ ...row, ...(ratios.length ? { ratio: ratios } : {}) })),
+        },
+      });
+    }
+    const labelCounts = new Map<string, number>();
+    for (const model of models) {
+      const label = model.label as string;
+      labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+    }
+    for (const model of models) {
+      if ((labelCounts.get(model.label as string) ?? 0) > 1) model.label = `${model.label} (${model.id})`;
+    }
+    return { data: models };
+  },
+  readme:
+    "乘风渡AI 开放 API v1 视频生成供应商。\n\n- 获取密钥：登录 https://chengfengdu.icu/developers 在控制台自助创建 `cfd_live_...` 格式的 API Key。\n- 模型列表：内置 17 款 Seedance (SD) 系列视频模型作初始列表，已补齐时长、分辨率、比例与参考图模式；通过「获取模型」按钮拉取平台当前全部在架视频模型并整体替换列表，下架模型自动删除；对新拉取的视频模型会自动读取平台实时能力规格进行校验与调用。\n- 支持能力：文生视频、单图生视频与多图参考生视频，支持积分余额查询、实时报价、异步任务恢复与鉴权 MP4 下载。\n- 注意事项：当前开放 API 暂未提供图片、音频生成以及参考视频、参考音频与独立尾帧字段；平台生成的成品默认保留 24 小时，任务完成后会自动下载回本地保存。",
+  rules: [
+    {
+      type: "input",
+      field: "apiKey",
+      title: "API Key",
+      value: "",
+      props: {
+        type: "password",
+        showPassword: true,
+        autocomplete: "off",
+        placeholder: "请输入乘风渡AI API Key (cfd_live_...)",
+      },
+      validate: [
+        {
+          required: true,
+          message: "请填写 API Key",
+          trigger: "blur",
+        },
+      ],
+    },
+    {
+      type: "switch",
+      field: "onlySd",
+      title: "只保留 SD 模型（开启后点「获取模型」，非 SD 模型会被一键删除）",
+      value: false,
+    },
+  ],
+  models: [
+    {
+      "id": "seedance-2.0-mini-s2",
+      "label": "按条-Seedance-2.0-mini-480",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:9"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "resolution": ["480p"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+      ]
+    },
+    {
+      "id": "seedance2.0-mini",
+      "label": "按秒-Seedance2.0-mini",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:9"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "resolution": ["480p", "720p"], "ratio": ["16:9", "9:16", "1:1"] }
+      ]
+    },
+    {
+      "id": "seedance2.0-933",
+      "label": "按秒-Seedance2.0-满血",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:9"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "resolution": ["480p", "720p", "1080p"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+      ]
+    },
+    {
+      "id": "seedance-2.0-mini-s3",
+      "label": "按条-Seedance-2.0-mini-720",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:9"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "resolution": ["720p"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+      ]
+    },
+    {
+      "id": "seedance-2.0-fast",
+      "label": "按条-Seedance-2.0-fast-480",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:9"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "resolution": ["480p"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+      ]
+    },
+    {
+      "id": "seedance-2.6-flash",
+      "label": "按秒-Seedance 2.6-flash",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:30"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p", "1080p"], "ratio": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] }
+      ]
+    },
+    {
+      "id": "seedance_v2.0_fast",
+      "label": "按条- 2.0 快速-长期稳定",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:9"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "resolution": ["720p"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+      ]
+    },
+    {
+      "id": "seedance2.0-903",
+      "label": "按条-Seedance2.0",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:9"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "resolution": ["720p"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+      ]
+    },
+    {
+      "id": "seedance-2.0-720p",
+      "label": "2.0 Fast",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:9"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 10, 15], "resolution": ["720p"], "ratio": ["9:16"] }
+      ]
+    },
+    {
+      "id": "seedance-2.6-1005",
+      "label": "按条-Seedance 2.6-flash-限时特惠",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:10"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p"], "ratio": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] }
+      ]
+    },
+    {
+      "id": "seedance2.5-flash",
+      "label": "按条-Seedance2.5-flash",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:10"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+      ]
+    },
+    {
+      "id": "seedance2.5-flash-s2",
+      "label": "按条-Seedance2.5-flash (s2)",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:10"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p"], "ratio": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] }
+      ]
+    },
+    {
+      "id": "maia-seedance-2.6-line3",
+      "label": "按条-Seedance 2.6 · 720P",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:10"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 10, 15, 20, 30], "resolution": ["720p"], "ratio": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] }
+      ]
+    },
+    {
+      "id": "seedance_v2.5_full",
+      "label": "按条- 2.5 满参（满血）-长期稳定",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:30"]],
+      "durationResolutionMap": [
+        { "duration": [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p", "1080p", "2k", "4k"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+      ]
+    },
+    {
+      "id": "seedance_v2.5",
+      "label": "按条-2.5（满血）-长期稳定",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:30"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p", "1080p", "2k", "4k"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+      ]
+    },
+    {
+      "id": "seedance-2.5-max",
+      "label": "Seedance2.5-满血",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:30"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 10, 15, 20, 30], "resolution": ["720p", "1080p", "2k", "4k", "2160p"], "ratio": ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9", "adaptive"] }
+      ]
+    },
+    {
+      "id": "capella-seedance-2.5-full",
+      "label": "2.5 · 满血满参考稳定",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:30"]],
+      "durationResolutionMap": [
+        { "duration": [5, 8, 10, 15, 20, 30], "resolution": ["720p"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+      ]
+    }
+  ],
+
+  async getBalance(this: ProviderContext): Promise<ProviderBalance> {
+    this.signal?.throwIfAborted();
+    const apiKey = requireApiKey(this.config);
+    const response = await this.tool.fetch(`${BASE_URL}/v1/balance`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+      },
+      signal: createTimeoutSignal(QUERY_TIMEOUT_MS, this.signal),
+    });
+
+    const payload = await readResponsePayload(response);
+    if (!response.ok) {
+      throw new Error(formatHttpError(this, response.status, payload, "查询积分余额失败"));
+    }
+
+    if (!payload || typeof payload !== "object") {
+      throw new Error("查询积分余额返回格式异常");
+    }
+
+    const data = payload as Record<string, unknown>;
+    const balanceCredits =
+      typeof data.balance_credits === "number"
+        ? data.balance_credits
+        : typeof data.balance === "number"
+          ? data.balance
+          : NaN;
+    if (!Number.isFinite(balanceCredits)) {
+      throw new Error("积分余额接口未返回有效的 balance_credits 数值");
+    }
+
+    let keyBalance: number | null | undefined = undefined;
+    if (data.daily_credit_limit === null) {
+      keyBalance = null;
+    } else if (typeof data.daily_credit_limit === "number") {
+      const used = typeof data.today_used_credits === "number" ? data.today_used_credits : 0;
+      keyBalance = Math.max(0, data.daily_credit_limit - used);
+    }
+
+    return {
+      balance: balanceCredits,
+      unit: "积分",
+      ...(keyBalance !== undefined ? { keyBalance } : {}),
+    };
+  },
+
+  async getPrice(
+    this: ProviderContext,
+    request: ProviderPriceRequest,
+  ): Promise<ProviderPrice | null> {
+    this.signal?.throwIfAborted();
+    if (request.type !== "video") {
+      return null;
+    }
+    if (request.lastFrame || request.videos?.length || request.audios?.length || request.generateAudio === true || request.watermark === true) {
+      return null;
+    }
+    if (request.other && Object.keys(request.other).some(k => request.other?.[k] !== undefined)) return null;
+    if (request.mode && request.mode !== "text" && request.mode !== "singleImage" && !Array.isArray(request.mode)) return null;
+    if (!request.prompt?.trim()) return null;
+
+    const apiKey = this.config?.apiKey?.trim().replace(/^Bearer\s+/i, "");
+    let resolved: ReturnType<typeof applySpecConstraints>;
+    try {
+      const spec = await getModelSpec(this, request.model, apiKey);
+      resolved = applySpecConstraints(
+        spec,
+        request.duration,
+        request.resolution,
+        request.ratio,
+      );
+      const count = (request.firstFrame ? 1 : 0) + (request.images?.length ?? 0);
+      if (count > spec.maxImages || (request.mode === "singleImage" && count !== 1) ||
+          (request.mode === "text" && count > 0) || (Array.isArray(request.mode) && count === 0) ||
+          (spec.maxPrompt > 0 && request.prompt.trim().length > spec.maxPrompt)) return null;
+    } catch {
+      this.signal?.throwIfAborted();
+      return null;
+    }
+
+    const refCount = (request.firstFrame ? 1 : 0) + (request.images?.length ?? 0);
+    const apiMode = refCount > 0 ? "img2video" : "text2video";
+
+    if (apiKey) {
+      try {
+        const quoteBody: Record<string, unknown> = {
+          model: request.model,
+          mode: apiMode,
+          ...(resolved.duration !== undefined ? { duration: resolved.duration } : {}),
+          ...(resolved.resolution !== undefined ? { resolution: resolved.resolution } : {}),
+          ...(resolved.ratio !== undefined ? { ratio: resolved.ratio } : {}),
+        };
+        const response = await this.tool.fetch(`${BASE_URL}/v1/videos/quote`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(quoteBody),
+          signal: createTimeoutSignal(QUERY_TIMEOUT_MS, this.signal),
+        });
+        const payload = await readResponsePayload(response);
+        if (response.status === 400 || response.status === 422) return null;
+        if (response.ok && payload && typeof payload === "object") {
+          const quote = payload as Record<string, unknown>;
+          const credits =
+            typeof quote.credits === "number"
+              ? quote.credits
+              : typeof quote.price_units === "number"
+                ? quote.price_units
+                : NaN;
+          if (Number.isFinite(credits)) {
+            const tips =
+              quote.sufficient === false && typeof quote.balance_credits === "number"
+                ? `当前可用积分不足（可用 ${quote.balance_credits} 积分）`
+                : "";
+            return {
+              price: `${credits} 积分`,
+              tips,
+              totalAmount: credits,
+            };
+          }
+        }
+      } catch {
+        this.signal?.throwIfAborted();
+      }
+    }
+
+    const estimated = estimateLocalCredits(
+      resolved.spec,
+      resolved.duration,
+      resolved.resolution,
+    );
+    if (estimated === null) {
+      return null;
+    }
+    return {
+      price: `${estimated} 积分`,
+      tips: apiKey ? "" : "配置 API Key 后可实时校验最新锁价与余额",
+      totalAmount: estimated,
+    };
+  },
+
+  async generateVideo(this: ProviderContext, request: VideoRequest): Promise<MediaAsset[]> {
+    this.signal?.throwIfAborted();
+    const apiKey = requireApiKey(this.config);
+
+    const prompt = request.prompt?.trim();
+    if (!prompt) {
+      throw new Error("请输入视频提示词");
+    }
+
+    if (request.watermark === true) {
+      throw new Error("乘风渡AI全站无水印直出，不支持开启水印参数");
+    }
+
+    if (
+      request.other &&
+      Object.keys(request.other).some((k) => request.other?.[k] !== undefined)
+    ) {
+      throw new Error("存在当前供应商不支持的额外参数");
+    }
+
+    const modelSpec = await getModelSpec(this, request.model, apiKey);
+    const { spec, duration, resolution, ratio } = applySpecConstraints(
+      modelSpec,
+      request.duration,
+      request.resolution,
+      request.ratio,
+    );
+
+    if (spec.maxPrompt > 0 && prompt.length > spec.maxPrompt) {
+      throw new Error(`模型「${spec.label}」提示词长度不能超过 ${spec.maxPrompt} 个字符`);
+    }
+
+    const referenceInputs = collectReferenceInputs(request, spec);
+    const referenceFields = await prepareReferenceFields(this, apiKey, referenceInputs);
+    const apiMode = referenceInputs.length > 0 ? "img2video" : "text2video";
+
+    const clientRef = `tf-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const body: Record<string, unknown> = {
+      model: request.model,
+      prompt,
+      mode: apiMode,
+      ...(duration !== undefined ? { duration } : {}),
+      ...(resolution !== undefined ? { resolution } : {}),
+      ...(ratio !== undefined ? { ratio } : {}),
+      client_reference: clientRef,
+      ...referenceFields,
+    };
+
+    const createResp = await this.tool.fetch(`${BASE_URL}/v1/videos/generations`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Idempotency-Key": clientRef,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+      signal: createTimeoutSignal(REQUEST_TIMEOUT_MS, this.signal),
+    });
+
+    const createPayload = await readResponsePayload(createResp);
+    if (!createResp.ok) {
+      throw new Error(
+        formatHttpError(this, createResp.status, createPayload, "创建视频生成任务失败"),
+      );
+    }
+
+    if (!createPayload || typeof createPayload !== "object") {
+      throw new Error("创建视频生成任务返回格式异常");
+    }
+
+    const taskObj = createPayload as Record<string, unknown>;
+    const taskId = typeof taskObj.id === "string" ? taskObj.id.trim() : "";
+    if (!taskId) {
+      throw new Error("创建视频生成任务成功，但未返回有效的任务 ID");
+    }
+
+    await this.saveTaskData?.({
+      taskId,
+      model: request.model,
+      clientReference: clientRef,
+    });
+
+    if (taskObj.status === "completed") {
+      return await downloadCompletedVideo(this, apiKey, taskId);
+    }
+
+    return await pollAndDownloadVideo(this, apiKey, taskId);
+  },
+
+  async resumeTask(this: ProviderContext, data: ProviderTaskData): Promise<MediaAsset[]> {
+    this.signal?.throwIfAborted();
+    if (!data || typeof data !== "object") {
+      throw new Error("任务恢复数据无效");
+    }
+    const taskId = typeof data.taskId === "string" ? data.taskId.trim() : "";
+    if (!taskId) {
+      throw new Error("任务恢复数据缺少有效的 taskId");
+    }
+    const apiKey = requireApiKey(this.config);
+    return await pollAndDownloadVideo(this, apiKey, taskId);
+  },
+};

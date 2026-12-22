@@ -18,12 +18,17 @@ import { createWorkspaceFfmpeg } from "@/utils/ffmpeg";
 import { lockWorkspaceFiles, writeWorkspaceFile } from "@/utils/workspace/files";
 import type { TaskLog } from "@/utils/media/taskLog";
 import { convertChengfengduCatalog, isChengfengduCatalog } from "@/utils/media/chengfengdu";
+import chengfengduSource from "../../../../../providers/chengfengdu.ts" with { type: "text" };
+import yunhuiApiSource from "../../../../../providers/yunhuiApi.ts" with { type: "text" };
 
 type Expression = Extract<ReturnType<typeof parseExpression>, { type: "ParenthesizedExpression" }>["expression"];
 type ObjectExpression = Extract<Expression, { type: "ObjectExpression" }>;
 
 const providerTranspiler = new Bun.Transpiler({ loader: "ts", target: "bun", define: { require: "undefined" } });
 const accountSourcePrefix = "// Toonflow account provider\n";
+const builtinMediaProviderSources = { chengfengdu: chengfengduSource, yunhuiApi: yunhuiApiSource } as const;
+const builtinMediaProviderIds = new Set(Object.keys(builtinMediaProviderSources));
+const builtinMediaProviderRawUrl = "https://raw.githubusercontent.com/yyh-lwj/Toonflow-app/master/providers";
 
 const providerIdSchema = z.string().max(96).regex(/^[a-z][a-zA-Z0-9]*$/)
   .refine(value => !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(value), "供应商 ID 不能是系统保留文件名");
@@ -483,6 +488,92 @@ async function readProvider(path: string, fileName: string) {
   if (info.size > 2 * 1024 * 1024) invalid("供应商文件不能超过 2 MB");
   const source = await readFile(file, "utf8");
   return { fileName, id: fileName.slice(0, -3), source, revision: createHash("sha256").update(source).digest("hex") };
+}
+
+function compareProviderVersions(left: string | undefined, right: string | undefined) {
+  const parseVersion = (value: string | undefined) => (value ?? "").split(/[.-]/).map(part => {
+    const match = part.match(/^\d+/);
+    return match ? Number(match[0]) : 0;
+  });
+  const [leftParts, rightParts] = [parseVersion(left), parseVersion(right)];
+  for (let index = 0; index < Math.max(leftParts.length, rightParts.length); index++) {
+    const difference = (leftParts[index] ?? 0) - (rightParts[index] ?? 0);
+    if (difference) return Math.sign(difference);
+  }
+  return 0;
+}
+
+function providerCodeRevision(source: string) {
+  // ACT: models 会因用户点击「获取模型」而变化，更新检查只比较供应商代码，避免模型列表变化造成重复提醒。
+  const normalized = replaceMediaProviderModels(source, []);
+  return createHash("sha256").update(normalized).digest("hex");
+}
+
+async function downloadBuiltinMediaProviderSource(id: string, signal?: AbortSignal) {
+  if (!builtinMediaProviderIds.has(id)) invalid("只允许更新乘风渡和云绘供应商");
+  const timeout = AbortSignal.timeout(20000);
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const response = await fetch(`${builtinMediaProviderRawUrl}/${id}.ts`, { signal: requestSignal, redirect: "error", headers: { Accept: "text/plain" } });
+  if (!response.ok) throw Object.assign(new Error(`读取供应商更新失败（HTTP ${response.status}）`), { status: 502 });
+  const source = await response.text();
+  if (Buffer.byteLength(source, "utf8") > 2 * 1024 * 1024) invalid("供应商更新文件不能超过 2 MB", 502);
+  const parsed = validateMediaProviderSource(source, true);
+  if (parsed.id !== id) invalid("供应商更新文件 ID 与目标不一致", 502);
+  return { source, provider: parsed };
+}
+
+export async function ensureBuiltinMediaProviders() {
+  const settings = conf.get("settings", {}) as Record<string, unknown>;
+  if (settings.builtinMediaProvidersSeeded === true) return;
+  const path = (await directory(true))!;
+  for (const [id, source] of Object.entries(builtinMediaProviderSources)) {
+    const target = join(path, `${id}.ts`);
+    const current = await lstat(target).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (current) {
+      if (current.isSymbolicLink() || !current.isFile()) invalid("供应商文件不能是符号链接或目录", 403);
+      continue;
+    }
+    validateMediaProviderSource(source, true);
+    await writeWorkspaceFile(target, source, true);
+  }
+  conf.set("settings.builtinMediaProvidersSeeded", true);
+}
+
+export type BuiltinMediaProviderUpdate = {
+  id: string;
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  notice: string;
+};
+
+export async function checkBuiltinMediaProviderUpdates(signal?: AbortSignal): Promise<BuiltinMediaProviderUpdate[]> {
+  const results = await Promise.all([...builtinMediaProviderIds].map(async id => {
+    try {
+      const current = await getMediaProvider(id);
+      const remote = await downloadBuiltinMediaProviderSource(id, signal);
+      const versionComparison = compareProviderVersions(remote.provider.version, current.version);
+      const hasUpdate = versionComparison > 0 || (versionComparison === 0 && providerCodeRevision(remote.source) !== providerCodeRevision(current.source));
+      return { id, currentVersion: current.version ?? "", latestVersion: remote.provider.version ?? "", hasUpdate, notice: hasUpdate ? (versionComparison > 0 ? "发现新版供应商配置" : "供应商配置内容有更新") : "" };
+    } catch {
+      return undefined;
+    }
+  }));
+  return results.filter((item): item is BuiltinMediaProviderUpdate => !!item);
+}
+
+export async function installBuiltinMediaProviderUpdate(id: string, signal?: AbortSignal) {
+  const current = await getMediaProvider(id);
+  const remote = await downloadBuiltinMediaProviderSource(id, signal);
+  const versionComparison = compareProviderVersions(remote.provider.version, current.version);
+  if (versionComparison < 0 || (versionComparison === 0 && providerCodeRevision(remote.source) === providerCodeRevision(current.source))) {
+    invalid("当前已是最新供应商配置", 409);
+  }
+  const source = replaceMediaProviderModels(remote.source, current.models);
+  return saveMediaProvider(current.fileName, source, current.revision);
 }
 
 export async function getMediaProvider(id: string) {

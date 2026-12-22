@@ -52,6 +52,8 @@ export async function createApp({
   let startup = mode === undefined && initialStartup ? initialStartup : await readStartup(directory, mode);
   process.env.TOONFLOW_MODE = startup.mode;
   const { default: conf } = await import("@/utils/conf");
+  const { ensureBuiltinMediaProviders } = await import("@/utils/media/provider");
+  await ensureBuiltinMediaProviders();
   const { prepareDeployment, deploymentInitialized } = await import("@/utils/multiTenant/deployment");
   for (let hop = 0; ; hop++) {
     await prepareDatabase(dirname(conf.path), startup);
