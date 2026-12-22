@@ -1,0 +1,41 @@
+version: 2.1
+jobs:
+  build-macos-arm64:
+    macos:
+      xcode: 16.4.0
+    resource_class: macos.m1.medium.gen1
+    environment:
+      appVersion: "2.0.2"
+      TOONFLOW_APP_VERSION: "2.0.2"
+      macCodesign: "0"
+      TOONFLOW_MAC_CODESIGN: "0"
+      TOONFLOW_EXTERNAL_RUNTIME: "1"
+    steps:
+      - checkout
+      - run:
+          name: Install Bun 1.4.5 and verify arm64
+          command: |
+            uname -m
+            sw_vers
+            curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.5"
+            curl -fsSL https://nodejs.org/dist/v24.11.0/node-v24.11.0-darwin-arm64.tar.gz -o /tmp/node.tar.gz && mkdir -p "$HOME/.local" && tar -xzf /tmp/node.tar.gz -C "$HOME/.local" && export PATH="$HOME/.local/node-v24.11.0-darwin-arm64/bin:$HOME/.bun/bin:$PATH" && node --version
+            bun --version
+      - run:
+          name: Build Toonflow 2.0.2 macOS arm64 package
+          no_output_timeout: 60m
+          command: |
+            set -euo pipefail
+            curl -fsSL https://nodejs.org/dist/v24.11.0/node-v24.11.0-darwin-arm64.tar.gz -o /tmp/node.tar.gz && mkdir -p "$HOME/.local" && tar -xzf /tmp/node.tar.gz -C "$HOME/.local" && export PATH="$HOME/.local/node-v24.11.0-darwin-arm64/bin:$HOME/.bun/bin:$PATH" && node --version
+            bun install --frozen-lockfile
+            bun apps/desktop/node_modules/electrobun/bin/electrobun.cjs prepare
+            bun packages/startup/scripts/buildMac.ts
+            bun run release:desktop "$appVersion" --initial
+            test -f "build/desktop/releases/macArm64/2.0.2/toonflow-2.0.2-macos-arm64.pkg"
+            ls -lh build/desktop/releases/macArm64/2.0.2/
+      - store_artifacts:
+          path: build/desktop/releases/macArm64/2.0.2
+          destination: toonflow-2.0.2-macos-arm64
+workflows:
+  build-macos:
+    jobs:
+      - build-macos-arm64
