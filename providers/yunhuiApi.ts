@@ -142,7 +142,7 @@ const MI_HD = "mi-seedance2.5-1080p";
 const MODEL_SPECS: Record<string, ModelSpec> = /* __MODEL_SPECS_START__ */ {
   "上新-seedence-2.5-720": {
     "durations": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
-    "resolutions": ["720p"],
+    "resolutions": ["480p", "720p"],
     "defaultResolution": "720p",
     "defaultDuration": 15,
     "maxImages": 30,
@@ -232,7 +232,7 @@ const MODEL_SPECS: Record<string, ModelSpec> = /* __MODEL_SPECS_START__ */ {
   },
   "BT-kling-4.5-1080": {
     "durations": [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45],
-    "resolutions": ["1080p"],
+    "resolutions": ["480p", "1080p"],
     "defaultResolution": "1080p",
     "defaultDuration": 10,
     "maxImages": 2,
@@ -461,7 +461,10 @@ const MODEL_SPECS: Record<string, ModelSpec> = /* __MODEL_SPECS_START__ */ {
 const FALLBACK_PRICING: Record<string, FallbackPricingEntry> = /* __FALLBACK_PRICING_START__ */ {
   "上新-seedence-2.5-720": {
     "unit": "request",
-    "price": 4
+    "byResolution": {
+      "480p": 2.9,
+      "720p": 3.9
+    }
   },
   "按秒-seedance-2.6": {
     "unit": "second",
@@ -493,7 +496,10 @@ const FALLBACK_PRICING: Record<string, FallbackPricingEntry> = /* __FALLBACK_PRI
   },
   "BT-kling-4.5-1080": {
     "unit": "request",
-    "price": 5
+    "byResolution": {
+      "480p": 3,
+      "1080p": 5
+    }
   },
   "PW-muse-video-2": {
     "unit": "request",
@@ -1148,7 +1154,7 @@ async function pollAndDownloadVideo(ctx: ProviderContext, apiKey: string, taskId
 export default {
   id: "yunhuiApi",
   label: "云绘API",
-  version: "3.1.1",
+  version: "3.1.2",
   apiUrl: "https://ai.yunhuiart.cn",
   modelsUrl: "https://ai.yunhuiart.cn/v1/models?type=video",
 
@@ -1161,7 +1167,7 @@ export default {
       .map(item => typeof (item as { id?: unknown })?.id === "string" ? (item as { id: string }).id.trim() : "")
       .filter(Boolean);
     const remoteMap = await fetchRemotePricingMap(this);
-    // 广场 /api/pricing 的 data 才是当前在架名单（与广场页面 30 个一致）；
+    // 广场 /api/pricing 的 data 才是当前在架名单（与广场页面 29 个一致）；
     // /v1/models 会混入已下架模型，只在广场接口失败时兜底。
     const plazaIds = [...(remoteMap?.keys() ?? [])];
     const wanted = remoteMap && v1Available ? ids.filter(id => plazaIds.includes(id)) : remoteMap ? plazaIds : ids;
@@ -1183,7 +1189,7 @@ export default {
     }
     return { data };
   },
-  readme: "已对齐云绘公开广场在售 28 款视频模型（更新日期：2026-12-23），支持在 Toonflow 中点击「获取模型」拉取当前密钥可用名单与广场在售名单交集。\n- 请在配置中填写云绘 API Key。人民币估价优先读取广场实时价并缓存 5 分钟，失败时使用内置备用价并标注；实际扣费以账号账单为准。\n- 支持通过「获取模型」同步账号可见模型；价格接口故障时按 Key 可用名单降级，但无内置规格的新模型不会写入配置。若拉到已收录规格外的新模型，生成视频时会先拦下并提醒运行更新小工具。\n- BT-kling-4.5-1080 仅支持文字、首帧或首尾帧（最多 2 张图）。\n- PW-muse-video-2 与 mi-seedance2.5-1080p 省略比例时交由平台决定。\n- 满参-seedance-2.6-720p 默认比例为 auto，混合素材最多 30 项。\n- 按秒-seedance-2.6 若附带参考视频，实测总时长四舍五入后与生成秒数相加计费（取整须为正数且取整前不超生成时长）；估价缺少参考视频时长时仅显示起步价。\n- mi-seedance2.5-1080p 有参考视频时按另一档单价计费。\n- 上新-magi-2-1080p 参考音频需搭配图片且合计不超过 30 秒。\n- pw-pixverse-v7 按专项文档与广场计费不支持参考视频，每段参考音频须为 3–30 秒。\n- 素材上传与任务恢复沿用云绘 R2 接口及原任务编号恢复机制。",
+  readme: "已内置 28 款视频模型规格（公开广场在售 29 款，未内置型号由广场接口动态解析；更新日期：2026-12-23），支持在 Toonflow 中点击「获取模型」拉取当前密钥可用名单与广场在售名单交集。\n- 请在配置中填写云绘 API Key。人民币估价优先读取广场实时价并缓存 5 分钟，失败时使用内置备用价并标注；实际扣费以账号账单为准。\n- 支持通过「获取模型」同步账号可见模型；价格接口故障时按 Key 可用名单降级，但无内置规格的新模型不会写入配置。若拉到已收录规格外的新模型，生成视频时会先拦下并提醒运行更新小工具。\n- BT-kling-4.5-1080 仅支持文字、首帧或首尾帧（最多 2 张图）。\n- PW-muse-video-2 与 mi-seedance2.5-1080p 省略比例时交由平台决定。\n- 满参-seedance-2.6-720p 默认比例为 auto，混合素材最多 30 项。\n- 按秒-seedance-2.6 若附带参考视频，实测总时长四舍五入后与生成秒数相加计费（取整须为正数且取整前不超生成时长）；估价缺少参考视频时长时仅显示起步价。\n- mi-seedance2.5-1080p 有参考视频时按另一档单价计费。\n- 上新-magi-2-1080p 参考音频需搭配图片且合计不超过 30 秒。\n- pw-pixverse-v7 按专项文档与广场计费不支持参考视频，每段参考音频须为 3–30 秒。\n- 素材上传与任务恢复沿用云绘 R2 接口及原任务编号恢复机制。",
   rules: RULES,
   models: [],
 

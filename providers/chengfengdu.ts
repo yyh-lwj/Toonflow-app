@@ -246,6 +246,17 @@ const MODEL_SPECS: Record<string, ModelSpec> = {
     maxPrompt: 20000,
     pricing: {"type": "fixed", "credits": 150},
   },
+  "seedance-2.6-flash-480": {
+    label: "按条-Seedance-2.6-flash-特惠",
+    resolutions: ["480p"],
+    defaultResolution: "480p",
+    durations: intRange(4, 30),
+    defaultDuration: 5,
+    ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+    maxImages: 10,
+    maxPrompt: 8000,
+    pricing: {"type": "fixed", "credits": 190},
+  },
   "seedance-2.6-1005": {
     label: "按条-Seedance 2.6-flash-限时特惠",
     resolutions: ["720p"],
@@ -256,17 +267,6 @@ const MODEL_SPECS: Record<string, ModelSpec> = {
     maxImages: 10,
     maxPrompt: 8000,
     pricing: {"type": "fixed", "credits": 285},
-  },
-  "seedance2.5-flash": {
-    label: "按条-Seedance2.5-flash",
-    resolutions: ["720p"],
-    defaultResolution: "720p",
-    durations: intRange(4, 30),
-    defaultDuration: 5,
-    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
-    maxImages: 10,
-    maxPrompt: 8000,
-    pricing: {"type": "fixed", "credits": 310},
   },
   "seedance2.5-flash-s2": {
     label: "按条-Seedance2.5-flash (s2)",
@@ -1073,7 +1073,7 @@ async function pollAndDownloadVideo(
 export default {
   id: "chengfengdu",
   label: "乘风渡AI",
-  version: "2.6.4",
+  version: "2.6.5",
   apiUrl: "https://chengfengdu.icu",
   modelsUrl: "https://chengfengdu.icu/public/api-catalog",
   transformModels(this: ProviderContext, payload: unknown) {
@@ -1265,21 +1265,21 @@ export default {
       ]
     },
     {
+      "id": "seedance-2.6-flash-480",
+      "label": "按条-Seedance-2.6-flash-特惠",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:10"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["480p"], "ratio": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] }
+      ]
+    },
+    {
       "id": "seedance-2.6-1005",
       "label": "按条-Seedance 2.6-flash-限时特惠",
       "type": "video",
       "mode": ["text", "singleImage", ["imageReference:10"]],
       "durationResolutionMap": [
         { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p"], "ratio": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] }
-      ]
-    },
-    {
-      "id": "seedance2.5-flash",
-      "label": "按条-Seedance2.5-flash",
-      "type": "video",
-      "mode": ["text", "singleImage", ["imageReference:10"]],
-      "durationResolutionMap": [
-        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
       ]
     },
     {
