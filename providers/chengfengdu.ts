@@ -98,6 +98,7 @@ interface ProviderContext {
   saveTaskData?: (data: ProviderTaskData) => Promise<void>;
   tool: {
     fetch: typeof globalThis.fetch;
+    hash(value: string): bigint;
     errorMessage(value: unknown): string;
   };
 }
@@ -533,7 +534,7 @@ async function fetchDynamicCatalog(
   ctx: ProviderContext,
   apiKey?: string,
 ): Promise<DynamicCatalogCache> {
-  const apiKeyHash = apiKey ? Bun.hash(apiKey).toString() : "public";
+  const apiKeyHash = apiKey ? ctx.tool.hash(apiKey).toString() : "public";
   if (dynamicCatalogCache && dynamicCatalogCache.apiKeyHash === apiKeyHash && Date.now() < dynamicCatalogCache.expiresAt) {
     return dynamicCatalogCache;
   }
@@ -1073,7 +1074,7 @@ async function pollAndDownloadVideo(
 export default {
   id: "chengfengdu",
   label: "乘风渡AI",
-  version: "2.6.5",
+  version: "2.6.6",
   apiUrl: "https://chengfengdu.icu",
   modelsUrl: "https://chengfengdu.icu/public/api-catalog",
   transformModels(this: ProviderContext, payload: unknown) {

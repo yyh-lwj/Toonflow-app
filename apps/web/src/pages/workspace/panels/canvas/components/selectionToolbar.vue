@@ -321,11 +321,14 @@ function startDragCopy(selection: GraphNode[], withEdges: boolean) {
         signal.throwIfAborted();
         const result = await duplicateNodes(selection, signal, withEdges, positions);
         copies = result.ids;
-        moveCopies();
-        await ended.promise;
-        signal.throwIfAborted();
         const created = result.rootIds.flatMap(id => flow.findNode(id) ?? []);
-        created.forEach(node => { node.dragging = false; });
+        try {
+          moveCopies();
+          await ended.promise;
+        } finally {
+          created.forEach(node => { node.dragging = false; });
+        }
+        signal.throwIfAborted();
         await nextTick();
         signal.throwIfAborted();
         finishGroupDrag(flow.getNodes.value, created);

@@ -380,9 +380,20 @@ provide("nodeDocument", nodeDocument);
 onScopeDispose(anonymousData.observeCanvas(() => props.active && canvasId.value
   ? { nodes: flow.nodes.value, edgeCount: flow.edges.value.length }
   : undefined));
-flow.onNodeDragStart(({ event, nodes }) => {
-  canvasElement.value?.toggleAttribute("data-dragging-nodes", true);
+
+function finishDragCopy() {
+  if (!dragCopy) return;
+  dragCopy.finish();
   dragCopy = undefined;
+  // 切走后可能收不到松手事件，复制批次和拖动本身各占一层历史分组。
+  void canvasHistory.finishDrag();
+  nodeAlignment.stop();
+  canvasElement.value?.removeAttribute("data-dragging-nodes");
+}
+
+flow.onNodeDragStart(({ event, nodes }) => {
+  finishDragCopy();
+  canvasElement.value?.toggleAttribute("data-dragging-nodes", true);
   nodeAlignment.start(nodes);
   if (!props.active || props.settingsVisible) return;
   const shortcuts = generalSettings.value.canvasShortcuts;
@@ -399,12 +410,10 @@ flow.onNodeDrag(({ nodes }) => {
 });
 flow.onNodeDragStop(({ nodes }) => {
   flushDragPositions();
+  if (dragCopy) return finishDragCopy();
   canvasElement.value?.removeAttribute("data-dragging-nodes");
   nodeAlignment.stop();
-  const copy = dragCopy;
-  dragCopy = undefined;
-  if (copy) copy.finish();
-  else finishGroupDrag(flow.getNodes.value, nodes.filter(mediaResults.isPersistent));
+  finishGroupDrag(flow.getNodes.value, nodes.filter(mediaResults.isPersistent));
 });
 const canvasHistory = useCanvasHistory(flow, mediaResults.isPersistent, () =>
   project.value?.directory && canvasId.value ? JSON.stringify([project.value.directory, canvasId.value]) : ""
@@ -1338,7 +1347,7 @@ watch(
       workspaceController = new AbortController();
     }
     edgeDisconnect.value = undefined;
-    dragCopy = undefined;
+    finishDragCopy();
     pointerPosition = undefined;
     resetCanvasKeys();
     // 同一实例只在重新装载画布时失效；重命名仅更新保存路径。
@@ -1368,7 +1377,7 @@ watch(() => props.active, (active) => {
     assetsVisible.value = false;
   }
   edgeDisconnect.value = undefined;
-  dragCopy = undefined;
+  finishDragCopy();
   pointerPosition = undefined;
   resetCanvasKeys();
 }, { flush: "sync" });
@@ -1847,6 +1856,7 @@ onBeforeUnmount(() => {
   document.removeEventListener("copy", copyNode);
   document.removeEventListener("beforecopy", beforeClipboard);
   document.removeEventListener("beforepaste", beforeClipboard);
+  finishDragCopy();
   workspaceController.abort(new Error("工作区已关闭"));
   canvasController.abort(new Error("画布已关闭"));
   mediaResults.cancelAll();

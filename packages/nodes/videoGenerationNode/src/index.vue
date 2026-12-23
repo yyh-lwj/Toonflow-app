@@ -863,15 +863,22 @@ function loadModels() {
     models.value = items.filter(item => {
       if (item.type !== "video") return false;
       if (!data.value.retake) return true;
-      if (!platform) return item.providerId.toLowerCase() === "toonflow" && item.modelId === "Seedance 2.5";
+      if (!platform) return item.providerId.toLowerCase() !== "toonflow"
+        && (!item.durationResolutionMap?.some(row => row.duration.length) || getDurations(item).length > 0);
       // 平台对外名称可改，重拍需要已发布的路由明确支持视频参考。未声明时长时由网关按计价方式校验。
       return item.providerId === "multiTenant" && !!item.routeId
         && getMatchingModes(item, { image: 0, video: 1, audio: 0 }).length > 0
         && (!item.durationResolutionMap?.some(row => row.duration.length) || getDurations(item).length > 0);
     });
     modelsLoaded.value = true;
-    // ACT: 只给空配置选默认模型（优先上次手动选择的模型和参数），保留暂时不可用的旧选择及其参数。
-    if (!data.value.model || (!platform && data.value.retake && !findNodeModel(models.value, data.value.model))) modelMemory.apply(models.value, modelGroups.value[0]?.models[0]);
+    if (!platform && data.value.retake) {
+      if (data.value.model && findNodeModel(models.value, data.value.model)) return;
+      // 重拍会提交截取的视频，优先在支持视频参考的模型中恢复偏好，其余模型仍按实际素材校验。
+      let preferred = models.value.filter(item => getMatchingModes(item, { image: 0, video: 1, audio: 0 }).length);
+      if (!preferred.length) preferred = models.value.filter(item => getMatchingModes(item, { image: 1, video: 0, audio: 0 }).length);
+      if (!preferred.length) preferred = models.value;
+      modelMemory.apply(preferred, preferred[0]);
+    } else if (!data.value.model) modelMemory.apply(models.value, modelGroups.value[0]?.models[0]);
   }).finally(() => {
     modelsLoading.value = false;
     modelsRequest = undefined;

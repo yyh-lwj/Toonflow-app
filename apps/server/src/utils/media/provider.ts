@@ -503,12 +503,6 @@ function compareProviderVersions(left: string | undefined, right: string | undef
   return 0;
 }
 
-function providerCodeRevision(source: string) {
-  // ACT: models 会因用户点击「获取模型」而变化，更新检查只比较供应商代码，避免模型列表变化造成重复提醒。
-  const normalized = replaceMediaProviderModels(source, []);
-  return createHash("sha256").update(normalized).digest("hex");
-}
-
 async function downloadBuiltinMediaProviderSource(id: string, signal?: AbortSignal) {
   if (!builtinMediaProviderIds.has(id)) invalid("只允许更新乘风渡和云绘供应商");
   const timeout = AbortSignal.timeout(20000);
@@ -544,6 +538,7 @@ export async function ensureBuiltinMediaProviders() {
 
 export type BuiltinMediaProviderUpdate = {
   id: string;
+  revision: string;
   currentVersion: string;
   latestVersion: string;
   hasUpdate: boolean;
@@ -555,9 +550,8 @@ export async function checkBuiltinMediaProviderUpdates(signal?: AbortSignal): Pr
     try {
       const current = await getMediaProvider(id);
       const remote = await downloadBuiltinMediaProviderSource(id, signal);
-      const versionComparison = compareProviderVersions(remote.provider.version, current.version);
-      const hasUpdate = versionComparison > 0 || (versionComparison === 0 && providerCodeRevision(remote.source) !== providerCodeRevision(current.source));
-      return { id, currentVersion: current.version ?? "", latestVersion: remote.provider.version ?? "", hasUpdate, notice: hasUpdate ? (versionComparison > 0 ? "发现新版供应商配置" : "供应商配置内容有更新") : "" };
+      const hasUpdate = compareProviderVersions(remote.provider.version, current.version) > 0;
+      return { id, revision: current.revision, currentVersion: current.version ?? "", latestVersion: remote.provider.version ?? "", hasUpdate, notice: hasUpdate ? "发现新版供应商配置" : "" };
     } catch {
       return undefined;
     }
@@ -565,24 +559,24 @@ export async function checkBuiltinMediaProviderUpdates(signal?: AbortSignal): Pr
   return results.filter((item): item is BuiltinMediaProviderUpdate => !!item);
 }
 
-export async function installBuiltinMediaProviderUpdate(id: string, signal?: AbortSignal) {
+export async function installBuiltinMediaProviderUpdate(id: string, revision: string, signal?: AbortSignal) {
   const current = await getMediaProvider(id);
+  if (current.revision !== revision) invalid("供应商文件已被修改，请重新检查更新", 409);
   const remote = await downloadBuiltinMediaProviderSource(id, signal);
-  const versionComparison = compareProviderVersions(remote.provider.version, current.version);
-  if (versionComparison < 0 || (versionComparison === 0 && providerCodeRevision(remote.source) === providerCodeRevision(current.source))) {
-    invalid("当前已是最新供应商配置", 409);
-  }
+  if (compareProviderVersions(remote.provider.version, current.version) <= 0) invalid("当前已是最新供应商配置", 409);
   const source = replaceMediaProviderModels(remote.source, current.models);
-  return saveMediaProvider(current.fileName, source, current.revision);
+  return saveMediaProvider(current.fileName, source, revision);
 }
 
-export async function getMediaProvider(id: string) {
+export async function getMediaProvider(id: string, resume = false) {
   if (!providerIdSchema.safeParse(id).success) invalid("供应商 ID 无效");
-  if (id.toLowerCase() === "toonflow") invalid("Toonflow 官方模型渠道已移除，请重新选择模型", 404);
+  const official = id.toLowerCase() === "toonflow";
+  if (official && !resume) invalid("Toonflow 官方模型渠道已移除，请重新选择模型", 404);
+  const missing = official ? "本地缺少官方供应商文件 toonflow.ts，无法恢复已接单的任务" : "请先在媒体模型设置中添加供应商";
   const path = await directory();
-  if (!path) invalid("请先在媒体模型设置中添加供应商", 404);
-  const current = await readProvider(path, `${id}.ts`).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") invalid("请先在媒体模型设置中添加供应商", 404);
+  if (!path) invalid(missing, 404);
+  const current = await readProvider(path, official ? "toonflow.ts" : `${id}.ts`).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") invalid(missing, 404);
     throw error;
   });
   return { ...metadata(current.fileName, current.source), source: current.source };
@@ -791,13 +785,13 @@ export async function deleteMediaProvider(fileName: string, revision: string) {
 }
 
 export async function loadMediaProviderSource(source: string, config: Record<string, unknown> = {}, signal?: AbortSignal, fetchRequest = fetch, cwd?: string,
-  saveTaskData?: (data: ProviderTaskData) => Promise<void>, platformAccount = false, log?: TaskLog) {
+  saveTaskData?: (data: ProviderTaskData) => Promise<void>, platformAccount = false, log?: TaskLog, resume = false) {
   signal?.throwIfAborted();
   const { id, value, terminal } = parseProvider(source);
   if (platformAccount && id !== "toonflow") invalid("账号媒体供应商 ID 必须为 toonflow", 403);
   if (id === "toonflow") {
     if (!platformAccount) {
-      const installed = await getMediaProvider(id);
+      const installed = await getMediaProvider(id, resume);
       if (source !== installed.source || !source.startsWith(accountSourcePrefix)) invalid("只能运行已安装的 Toonflow 账号供应商", 403);
       const account = getAccountProvider();
       if (!account) invalid("请先登录 Toonflow 账号并刷新供应商", 401);

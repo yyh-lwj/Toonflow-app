@@ -228,12 +228,12 @@ async function configuredProvider(request: MediaGenerationRequest, mediaType: "i
   saveTaskData?: (data: ProviderTaskData) => Promise<void>, resume = false, log?: TaskLog) {
   if (isEnabled()) invalid("多租户媒体生成必须通过持久任务提交");
   if (!resume && request.providerId.toLowerCase() === "toonflow") invalid("Toonflow 官方模型渠道已移除，请重新选择模型");
-  const info = await getMediaProvider(request.providerId);
+  const info = await getMediaProvider(request.providerId, resume);
   // ACT: 停用只拦截新请求；已接单任务仍可恢复，避免已扣费的结果丢失。
   if (!resume && isProviderDisabled("media", info.id)) invalid("该供应商已停用，请在「媒体模型」设置中启用");
   if (!resume && !info.models.some(model => model.id === request.modelId && model.type === mediaType)) invalid("所选媒体模型不存在或类型不匹配，请重新选择");
   const configurations = record(conf.get("settings", {}).mediaProviderConfigs);
-  const provider = await loadMediaProviderSource(info.source, record(configurations[info.id]), signal, undefined, directory, saveTaskData, false, log);
+  const provider = await loadMediaProviderSource(info.source, record(configurations[info.id]), signal, undefined, directory, saveTaskData, false, log, resume);
   return { provider, request };
 }
 

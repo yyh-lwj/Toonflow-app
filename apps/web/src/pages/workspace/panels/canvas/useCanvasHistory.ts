@@ -237,7 +237,7 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
     dragging = true;
     grouping.value++;
   });
-  flow.onNodeDragStop(async () => {
+  async function finishDrag() {
     if (!dragging) return;
     const currentRevision = revision;
     dragging = false;
@@ -246,7 +246,8 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
     grouping.value--;
     record.cancel();
     commit();
-  });
+  }
+  flow.onNodeDragStop(finishDrag);
 
   watch(binding, value => {
     revision++;
@@ -265,5 +266,5 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
   onScopeDispose(() => { revision++; record.cancel(); });
 
   const getRetainedNodes = () => [...nodeReferences.values(), ...flow.getNodes.value.filter(isPersistent)];
-  return { canUndo, canRedo, record, commit, undo, redo, batch, rebase, getRetainedNodes };
+  return { canUndo, canRedo, record, commit, undo, redo, batch, finishDrag, rebase, getRetainedNodes };
 }
