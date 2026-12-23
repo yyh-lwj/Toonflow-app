@@ -6,6 +6,7 @@
   </teleport>
   <button
     v-if="dragNodes.length || ((nodes !== undefined || (nodesSelectionActive && !userSelectionActive && getSelectedNodes.length)) && canConnect)"
+    v-show="!props.dragging"
     class="selectionHandle nodrag nopan"
     :style="{ transform: `translate(${anchor.x}px, ${anchor.y}px) translate(-50%, -50%)` }"
     type="button"
@@ -31,7 +32,7 @@ import { getSelectionConnections } from "../selectionConnections";
 import { getSelectionTree } from "../selectionNodes";
 import { canConnectNode } from "../useDeferredNodes";
 
-const props = defineProps<{ nodes?: GraphNode[] }>();
+const props = defineProps<{ nodes?: GraphNode[]; dragging?: boolean }>();
 const emit = defineEmits<{
   start: [];
   release: [event: PointerEvent, nodes: GraphNode[]];
@@ -52,7 +53,8 @@ const sourceIds = computed(() => new Set(connectionNodes.value.map(node => node.
 const pointer = ref<{ x: number; y: number }>();
 const target = shallowRef<{ node: GraphNode; handleId?: string; handleType?: NodeHandle["type"] }>();
 const dragging = ref(false);
-const anchor = computed(() => {
+const anchor = computed<{ x: number; y: number }>(previous => {
+  if (props.dragging) return previous ?? { x: 0, y: 0 };
   const bounds = getRectOfNodes(dragNodes.value.length ? dragNodes.value : sourceNodes.value);
   return { x: bounds.x + bounds.width + 8, y: bounds.y + bounds.height / 2 };
 });

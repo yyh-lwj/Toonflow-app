@@ -98,6 +98,7 @@
         :target="menuTarget"
         :remoteNodes="availableNodes"
         :disabled="!active || settingsVisible || !project?.directory || !canvasReady"
+        :dragging="isCanvasDragging"
         :pasteNode="pasteClipboardNode"
         :uploadFiles="canvasId && project?.directory ? selectFiles : undefined"
         :saveSelection="publicWeb ? undefined : saveSelectionToAssets"
@@ -118,6 +119,7 @@
         :batchHistory="canvasHistory.batch"
         :getSignal="() => canvasController.signal"
         :canDelete="canDeleteSelection"
+        :dragging="isCanvasDragging"
         :disabled="!canvasId || !project?.directory || nodeMenuRef?.deleting"
         @deleteSelection="deleteSelectedNodes" />
       <nodeSearch ref="nodeSearchRef" :disabled="!active || settingsVisible || !canvasId || !project?.directory" />
@@ -319,6 +321,12 @@ let dragCopy: ReturnType<InstanceType<typeof selectionToolbar>["startDragCopy"]>
 const nodeAlignment = useNodeAlignment(flow);
 const pendingPositions = new Map<GraphNode, XYPosition>();
 let dragFrame: number | undefined;
+const isCanvasDragging = ref(false);
+const draggingNodeIds = new Set<string>();
+const dragStartPositions = new Map<string, XYPosition>();
+const pendingDragChanges = new Map<Node | Edge, { save: boolean; history: boolean }>();
+const endedDragPositions = new Map<string, XYPosition>();
+let dragSequence = 0;
 
 function clearDragFrame() {
   if (dragFrame !== undefined) cancelAnimationFrame(dragFrame);
@@ -385,15 +393,82 @@ function finishDragCopy() {
   if (!dragCopy) return;
   dragCopy.finish();
   dragCopy = undefined;
-  // 切走后可能收不到松手事件，复制批次和拖动本身各占一层历史分组。
-  void canvasHistory.finishDrag();
+}
+
+function updateDraggingNodeMarkers() {
+  for (const element of flow.vueFlowRef.value?.querySelectorAll<HTMLElement>(".vue-flow__node") ?? []) {
+    element.toggleAttribute("data-dragging-node", draggingNodeIds.has(element.dataset.id ?? ""));
+  }
+}
+
+function beginCanvasDrag(nodes: GraphNode[]) {
+  if (!isCanvasDragging.value) {
+    isCanvasDragging.value = true;
+    dragSequence++;
+    dragStartPositions.clear();
+    pendingDragChanges.clear();
+  }
+  const moving = getSelectionTree([...nodes, ...flow.getNodes.value.filter(node => node.dragging)], flow.getNodes.value);
+  for (const node of moving) {
+    draggingNodeIds.add(node.id);
+    if (!dragStartPositions.has(node.id)) dragStartPositions.set(node.id, { ...node.position });
+  }
+  canvasElement.value?.setAttribute("data-dragging-nodes", "");
+  canvasElement.value?.toggleAttribute("data-will-change", draggingNodeIds.size <= 8);
+  updateDraggingNodeMarkers();
+}
+
+function queueDragChange(element: Node | Edge, save: boolean, history: boolean) {
+  const previous = pendingDragChanges.get(element);
+  pendingDragChanges.set(element, { save: save || previous?.save === true, history: history || previous?.history === true });
+}
+
+function finishCanvasDrag(nodes: GraphNode[] = [], immediate = false) {
+  if (!isCanvasDragging.value) return;
+  flushDragPositions();
+  const copied = !!dragCopy;
+  finishDragCopy();
+  if (!copied && nodes.length) finishGroupDrag(flow.getNodes.value, nodes.filter(mediaResults.isPersistent));
   nodeAlignment.stop();
-  canvasElement.value?.removeAttribute("data-dragging-nodes");
+  const sequence = dragSequence;
+  const finish = () => {
+    if (!isCanvasDragging.value || sequence !== dragSequence) return;
+    for (const [id, position] of dragStartPositions) {
+      const node = flow.findNode(id);
+      if (!node || (node.position.x === position.x && node.position.y === position.y)) continue;
+      endedDragPositions.set(id, { ...node.position });
+      queueDragChange(node, true, true);
+    }
+    isCanvasDragging.value = false;
+    draggingNodeIds.clear();
+    dragStartPositions.clear();
+    canvasElement.value?.removeAttribute("data-dragging-nodes");
+    canvasElement.value?.removeAttribute("data-will-change");
+    updateDraggingNodeMarkers();
+    const changes = [...pendingDragChanges];
+    pendingDragChanges.clear();
+    let save = false;
+    let history = false;
+    for (const [element, options] of changes) {
+      if (deferredNodes.mounting.has(element.id) || !collab.changed(element)) continue;
+      save ||= options.save;
+      history ||= options.history;
+    }
+    if (save || changedWhilePaused) {
+      changedWhilePaused = false;
+      scheduleCanvasSave();
+    }
+    if (history) canvasHistory.record();
+    void canvasHistory.finishDrag();
+    void nextTick(() => endedDragPositions.clear());
+  };
+  if (immediate) finish();
+  else void nextTick(finish);
 }
 
 flow.onNodeDragStart(({ event, nodes }) => {
-  finishDragCopy();
-  canvasElement.value?.toggleAttribute("data-dragging-nodes", true);
+  if (isCanvasDragging.value) finishCanvasDrag([], true);
+  beginCanvasDrag(nodes);
   nodeAlignment.start(nodes);
   if (!props.active || props.settingsVisible) return;
   const shortcuts = generalSettings.value.canvasShortcuts;
@@ -408,13 +483,7 @@ flow.onNodeDrag(({ nodes }) => {
   nodeAlignment.snap(nodes, !!dragCopy);
   dragCopy?.update();
 });
-flow.onNodeDragStop(({ nodes }) => {
-  flushDragPositions();
-  if (dragCopy) return finishDragCopy();
-  canvasElement.value?.removeAttribute("data-dragging-nodes");
-  nodeAlignment.stop();
-  finishGroupDrag(flow.getNodes.value, nodes.filter(mediaResults.isPersistent));
-});
+flow.onNodeDragStop(({ nodes }) => finishCanvasDrag(nodes));
 const canvasHistory = useCanvasHistory(flow, mediaResults.isPersistent, () =>
   project.value?.directory && canvasId.value ? JSON.stringify([project.value.directory, canvasId.value]) : ""
 );
@@ -915,7 +984,8 @@ function selectFiles(position: { x: number; y: number }) {
 function movePointer(event: PointerEvent) {
   pointerPosition = { x: event.clientX, y: event.clientY };
   if (!event.buttons) updateCanvasSelection(event);
-  if (collab.room) collabCursor.value = screenToFlowCoordinate(pointerPosition);
+  if (collab.room?.peers.size) collabCursor.value = screenToFlowCoordinate(pointerPosition);
+  else if (collabCursor.value !== null) collabCursor.value = null;
 }
 
 // 拖完松手立即原地再按，系统按双击计次，再次松手会派发 dblclick，误触发节点聚焦、改名输入框和空白处节点菜单，
@@ -1080,7 +1150,7 @@ function getCanvasDraft() {
 function beforeUnload(event: BeforeUnloadEvent) {
   if (saveCancelled || !canvasId.value) return;
   if (!canvasDirty.value && ![...nodeDocument.states.values()].some(state => state.dirty)) return;
-  saveCanvas.flush();
+  flushPendingSave();
   event.preventDefault();
   event.returnValue = "";
 }
@@ -1131,6 +1201,11 @@ async function writeCanvas(directory: string, fileName: string, text: string) {
 }
 
 const saveCanvas = debounce((directory: string, fileName: string) => {
+  saveViewportCanvas.cancel();
+  if (isCanvasDragging.value) {
+    changedWhilePaused = true;
+    return;
+  }
   if (collabPaused.value) {
     changedWhilePaused = true;
     return;
@@ -1175,7 +1250,17 @@ const saveCanvas = debounce((directory: string, fileName: string) => {
   });
 }, 500);
 
-function scheduleCanvasSave() {
+const saveViewportCanvas = debounce((directory: string, fileName: string) => {
+  saveCanvas(directory, fileName);
+  saveCanvas.flush();
+}, 2500);
+
+function flushPendingSave() {
+  saveViewportCanvas.flush();
+  saveCanvas.flush();
+}
+
+function scheduleCanvasSave(viewportOnly = false) {
   if (saveCancelled) return;
   canvasDirty.value = true;
   saveRevision++;
@@ -1184,7 +1269,12 @@ function scheduleCanvasSave() {
     return;
   }
   const directory = project.value?.directory;
-  if (directory && canvasId.value) saveCanvas(directory, canvasId.value);
+  if (!directory || !canvasId.value) return;
+  if (viewportOnly) saveViewportCanvas(directory, canvasId.value);
+  else {
+    saveViewportCanvas.cancel();
+    saveCanvas(directory, canvasId.value);
+  }
 }
 
 watch(collabPaused, paused => {
@@ -1258,7 +1348,15 @@ watch(
       const runtimeFields = isNode(element) ? nodeRuntimeFields : edgeRuntimeFields;
       // 延后挂载的节点在挂载时写入自己的数据不算修改，和打开画布时一起挂载的节点一样。
       const changed = () => !deferredNodes.mounting.has(element.id) && collab.changed(element);
-      const onStructureChange = () => { if (changed()) scheduleCanvasChange(); };
+      const deferDuringDrag = (save: boolean, history: boolean) => {
+        if (!isCanvasDragging.value || !isNode(element) || (!draggingNodeIds.has(element.id) && !element.dragging)) return false;
+        queueDragChange(element, save, history);
+        return true;
+      };
+      const onStructureChange = () => {
+        if (deferDuringDrag(true, true)) return;
+        if (changed()) scheduleCanvasChange();
+      };
       const stopFields = watch(
         () =>
           Object.keys(element)
@@ -1267,16 +1365,31 @@ watch(
         onStructureChange,
         { deep: true, flush: "post" }
       );
-      // 拖动时只比较坐标，不逐帧深度遍历样式等字段。吸附在同一位置时也无需重复触发保存。
+      // 拖拽期间跳过位置监听，结束时由 dragStartPositions 统一比对提交；非拖拽位移仍正常监听。
       const stopPosition = isNode(element)
-        ? watch([() => element.position.x, () => element.position.y], onStructureChange, { flush: "post" })
+        ? watch(
+            () => isCanvasDragging.value && (draggingNodeIds.has(element.id) || element.dragging) ? undefined : `${element.position.x},${element.position.y}`,
+            (current, previous) => {
+              if (current === undefined || previous === undefined) return;
+              const ended = endedDragPositions.get(element.id);
+              if (ended && ended.x === element.position.x && ended.y === element.position.y) { endedDragPositions.delete(element.id); return; }
+              if (changed()) scheduleCanvasChange();
+            },
+            { flush: "post" },
+          )
         : undefined;
       // 独立正文的加载和同步不改变画布 JSON，不能把包含旧标题的整节点当成本地修改回发。
-      const stopData = watch(() => JSON.stringify(element.data), () => { if (changed()) scheduleCanvasSave(); }, { flush: "post" });
+      const stopData = watch(() => JSON.stringify(element.data), () => {
+        if (deferDuringDrag(true, false)) return;
+        if (changed()) scheduleCanvasSave();
+      }, { flush: "post" });
       const stopName = isNode(element)
         ? watch(
             () => element.data?.label,
-            () => { if (changed()) canvasHistory.record(); },
+            () => {
+              if (deferDuringDrag(false, true)) return;
+              if (changed()) canvasHistory.record();
+            },
             { flush: "post" }
           )
         : () => {};
@@ -1328,7 +1441,7 @@ onScopeDispose(() => elementSaveWatchers.forEach((stop) => stop()));
 const resumeEdgeAnimations = debounce(() => { canvasElement.value?.removeAttribute("data-moving-selection"); }, 150);
 watch(() => [viewport.value.x, viewport.value.y, viewport.value.zoom], () => {
   // 多租户窗口各自记住视口，仅平移、缩放不争用共享画布的写锁。实际编辑仍保存完整快照。
-  if (!publicWeb.value && !saveError) scheduleCanvasSave();
+  if (!publicWeb.value && !saveError) scheduleCanvasSave(true);
   // ACT: 视口平移缩放只改 transform，传送到 body 的节点弹层（popper）收不到滚动事件而停在原地。
   // .vue-flow 是 overflow:hidden 的滚动父级，popper 只在弹层可见时监听它的 scroll，这里补发一次让所有已打开的弹层跟随锚点。
   flow.vueFlowRef.value?.dispatchEvent(new Event("scroll"));
@@ -1347,13 +1460,14 @@ watch(
       workspaceController = new AbortController();
     }
     edgeDisconnect.value = undefined;
-    finishDragCopy();
+    finishCanvasDrag([], true);
     pointerPosition = undefined;
     resetCanvasKeys();
     // 同一实例只在重新装载画布时失效；重命名仅更新保存路径。
     if (directory !== previousDirectory || !fileName || !previousFileName) {
       clearDragFrame();
       canvasElement.value?.removeAttribute("data-dragging-nodes");
+      canvasElement.value?.removeAttribute("data-will-change");
       mediaResults.cancelAll();
       canvasController.abort(new Error("画布已重新加载，本次画布调用已停止"));
       canvasController = new AbortController();
@@ -1364,7 +1478,7 @@ watch(
       diskText = savedText;
       canvasDirty.value = false;
     }
-    if (!savePaused) saveCanvas.flush();
+    if (!savePaused) flushPendingSave();
   },
   { flush: "sync" }
 );
@@ -1372,8 +1486,7 @@ watch(
 // ACT: 切换显示面板不会卸载画布；仅清理交互，不中断本轮工具调用。
 watch(() => props.active, (active) => {
   if (!active) {
-    flushDragPositions();
-    canvasElement.value?.removeAttribute("data-dragging-nodes");
+    finishCanvasDrag([], true);
     assetsVisible.value = false;
   }
   edgeDisconnect.value = undefined;
@@ -1410,7 +1523,7 @@ async function saveCanvasState(action?: () => Promise<void>) {
         saveCanvas(project.value.directory, canvasId.value);
         changedWhilePaused = false;
       }
-      saveCanvas.flush();
+      flushPendingSave();
       await saving;
       if (saveError) throw saveError;
       await nextTick();
@@ -1436,6 +1549,7 @@ function cancelCanvasSave() {
   saveCancelled = true;
   savePaused = true;
   changedWhilePaused = false;
+  saveViewportCanvas.cancel();
   saveCanvas.cancel();
 }
 function canUseCanvasClipboard(event: Event) {
@@ -1856,11 +1970,11 @@ onBeforeUnmount(() => {
   document.removeEventListener("copy", copyNode);
   document.removeEventListener("beforecopy", beforeClipboard);
   document.removeEventListener("beforepaste", beforeClipboard);
-  finishDragCopy();
+  finishCanvasDrag([], true);
   workspaceController.abort(new Error("工作区已关闭"));
   canvasController.abort(new Error("画布已关闭"));
   mediaResults.cancelAll();
-  saveCanvas.flush();
+  flushPendingSave();
   loadRequest++;
   resolveFirstTypes();
   nodeLoads.clear();
@@ -2099,9 +2213,25 @@ const defaultEdgeOptions = markRaw({
     will-change: transform;
   }
 
-  // 框选拖动时 dragging 只挂在选区矩形上，节点本身只带 selected。
-  &[data-dragging-nodes] :deep(.vue-flow__node:is(.selected, .dragging)) {
+  // 框选拖动时 dragging 只挂在选区矩形上，节点本身只带 selected；节点超过 8 个时不强开合成层。
+  &[data-dragging-nodes][data-will-change] :deep(.vue-flow__node:is(.selected, .dragging)) {
     will-change: transform;
+  }
+
+  &[data-dragging-nodes] :deep(.vue-flow__node[data-dragging-node]),
+  &[data-dragging-nodes] :deep(.vue-flow__node.dragging) {
+    box-shadow: none !important;
+    filter: none !important;
+    backdrop-filter: none !important;
+    transition: none !important;
+  }
+
+  &[data-dragging-nodes] :deep(.vue-flow__node[data-dragging-node] > .nodeSkeleton :is(.contentCard, .videoContent, .videoPreview, .posterImage)),
+  &[data-dragging-nodes] :deep(.vue-flow__node.dragging > .nodeSkeleton :is(.contentCard, .videoContent, .videoPreview, .posterImage)) {
+    box-shadow: none !important;
+    filter: none !important;
+    backdrop-filter: none !important;
+    transition: none !important;
   }
 
   &.edgesHidden :deep(.vue-flow__edges:not(:has(.edgeNodeActive))) {

@@ -89,6 +89,7 @@ const collabPaused = ref(false);
 provide("collabRoom", collab);
 provide("collabPaused", collabPaused);
 const presence = computed(() => {
+  if (!collab?.peers.size) return "";
   const panel = activeInstance.value;
   return JSON.stringify(props.active && panel?.canvasId
     ? { canvas: panel.canvasId, cursor: panel.collabCursor, selected: panel.selectedNodeIds, connecting: panel.collabConnecting }
@@ -102,7 +103,7 @@ const collabName = computed(() => {
   return generalSettings.value.collabName || (typeof accountName === "string" ? accountName.trim() : "");
 });
 // 房间里没有其他人时不发；有人加入时收到 join 会立即补发。
-const sendPresence = throttle(() => collab?.peers.size && collab.send({ type: "presence", name: collabName.value, ...JSON.parse(presence.value) }), 50);
+const sendPresence = throttle(() => collab?.peers.size && presence.value && collab.send({ type: "presence", name: collabName.value, ...JSON.parse(presence.value) }), 50);
 watch([presence, collabName], sendPresence);
 const peerNames = new Map<string, string>();
 const lostPeers = new Set<string>();

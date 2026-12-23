@@ -1,7 +1,7 @@
 <template>
-  <svg class="alignmentGuides" aria-hidden="true">
-    <path :d="paths.alignment" />
-    <path class="spacingGuide" :d="paths.spacing" />
+  <svg v-show="paths.alignment || paths.spacing" class="alignmentGuides" aria-hidden="true">
+    <path v-show="paths.alignment" :d="paths.alignment" />
+    <path v-show="paths.spacing" class="spacingGuide" :d="paths.spacing" />
   </svg>
 </template>
 

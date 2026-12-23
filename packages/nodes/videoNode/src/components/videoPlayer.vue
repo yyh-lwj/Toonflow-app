@@ -1,14 +1,14 @@
 <template>
-  <div ref="root" class="videoPlayer" :class="{ editingFrame: !!$slots.frameOverlay }" :style="$slots.frameOverlay ? { '--frameAspect': frameAspect } : undefined" :aria-busy="preparingPreview" @pointerenter="hovered = true" @pointerleave="hovered = false" @fullscreenchange="readFullscreen">
+  <div ref="root" class="videoPlayer" :class="{ editingFrame: !!$slots.frameOverlay }" :style="$slots.frameOverlay ? { '--frameAspect': frameAspect } : undefined" :aria-busy="preparingPreview" @pointerenter="hovered = $event.buttons === 0" @pointerleave="hovered = false" @fullscreenchange="readFullscreen">
     <video
       v-if="wanted"
       ref="video"
       class="videoPreview"
-      :class="{ posterHidden: posterSrc }"
+      :class="{ posterHidden: posterSrc || isDragging, draggingHidden: isDragging }"
       :src="playbackSrc"
       :poster="poster"
       playsinline
-      preload="auto"
+      :preload="preloadMode"
       draggable="false"
       :aria-label="label"
       @loadedmetadata="readMetadata"
@@ -21,7 +21,7 @@
       @ended="playing = false"
       @volumechange="readVolume"
       @error="mediaError" />
-    <div v-if="posterSrc" class="posterImage" aria-hidden="true" :style="{ backgroundImage: `url('${posterSrc}')` }" />
+    <div v-if="posterSrc || (isDragging && dragCoverSrc)" class="posterImage" aria-hidden="true" :style="{ backgroundImage: `url('${dragCoverSrc}')` }" />
     <div v-if="$slots.frameOverlay && ready && video" class="overlayViewport"><slot name="frameOverlay" :video="video" /></div>
     <div v-if="preparingPreview || previewError" class="previewStatus" role="status">
       {{ preparingPreview ? "正在生成兼容预览…" : previewError }}
@@ -112,6 +112,7 @@ const thumbnail = readOnly ? undefined : useMediaThumbnail(() => file);
 const visible = readOnly ? undefined : useNodeVisible();
 const inView = readOnly ? undefined : useNodeInViewport();
 const hovered = ref(false);
+const isDragging = ref(false);
 const volumeVisible = ref(false);
 const wanted = ref(false);
 // 这个视频还没有播放或定位过。
@@ -122,8 +123,8 @@ const inDocument = computed(() => !!(node && documentContext?.targets.has(node.i
 // 用户正在用这个视频（指针在画面上、选中节点、全屏、挂到文档），或这个视频没有缩略图可用（只读预览、宿主不提供）：立即加载。
 // 音量面板和截帧菜单不在播放器元素里，指针移上去就算离开了画面：它们开着时同样算正在用。
 // 选中的节点离开视口附近就不算：全选后视口外的视频不占额度，留给眼前的节点。
-const attended = computed(() => hoverPlaying || hovered.value || volumeVisible.value || captureMenuVisible.value);
-const selected = computed(() => !!node?.selected && !!inView?.value);
+const attended = computed(() => !isDragging.value && (hoverPlaying || hovered.value || volumeVisible.value || captureMenuVisible.value));
+const selected = computed(() => !!node?.selected && !!inView?.value && (flow?.getSelectedNodes.value.length ?? 0) <= 1 && !isDragging.value);
 const interactive = computed(() => !thumbnail?.supported.value || attended.value || fullscreen.value || selected.value || inDocument.value);
 // 只是为了读尺寸、截封面（eager、在视口附近而还没有封面）：排队加载，见 acquireMediaLoad。
 // 封面不够清晰（放大到超过最大一档、同屏节点太多而少用了高档位）时不自动加载，指针移上去或选中后才显示视频本身。
@@ -175,11 +176,36 @@ watch(video, (_current, previous) => {
   previous.removeAttribute("src");
   previous.load();
 });
+// Vue Flow 在单节点和框选拖动时都会更新节点外层 class；只观察这个节点，不让画布信号穿过插件组件树逐层重渲。
+watch(root, (element, _previous, onCleanup) => {
+  const nodeElement = element?.closest<HTMLElement>(".vue-flow__node");
+  const update = () => { isDragging.value = !!nodeElement?.classList.contains("dragging") || !!nodeElement?.hasAttribute("data-dragging-node"); };
+  if (!nodeElement) return;
+  update();
+  const observer = new MutationObserver(update);
+  observer.observe(nodeElement, { attributes: true, attributeFilter: ["class", "data-dragging-node"] });
+  onCleanup(() => observer.disconnect());
+}, { flush: "post" });
+let dragWasPlaying = false;
+watch(isDragging, (dragging, wasDragging) => {
+  if (dragging) {
+    hovered.value = false;
+    window.clearTimeout(hoverTimer);
+    const source = video.value;
+    dragWasPlaying = !!source && !source.paused;
+    source?.pause();
+  } else if (wasDragging) {
+    const resume = dragWasPlaying;
+    dragWasPlaying = false;
+    if (resume && video.value) void video.value.play().catch(() => {});
+  }
+});
 // 播放控件平时看不见，到指针第一次移到画面上、选中节点或全屏时才创建；只读预览和画面编辑里一直显示。
 const controlsWanted = ref(readOnly || !!useSlots().frameOverlay);
-watchEffect(() => { if (hovered.value || fullscreen.value || node?.selected) controlsWanted.value = true; });
+watchEffect(() => { if (hovered.value || fullscreen.value || selected.value) controlsWanted.value = true; });
 // 视频就绪前用封面占位；就绪后，封面够清晰且没有播放、定位过时仍显示封面。
 const posterSrc = computed(() => !ready.value || (thumbnail?.active.value && !thumbnail.coarse.value && untouched.value && !hoverPlaying && !fullscreen.value) ? thumbnail?.image.value?.src ?? "" : "");
+const dragCoverSrc = computed(() => posterSrc.value || thumbnail?.image.value?.src || poster.value);
 
 // 视频还没有封面缩略图或封面已过期时，把首帧写到视频所在目录作为最大的一档，其余档位由服务端从它缩小。
 // 文件名按约定以 .webp 结尾，内容在不支持 WebP 编码的内核上是 JPEG；浏览器与服务端都按内容识别格式。
@@ -188,6 +214,8 @@ let savedPoster = "";
 function posterPending() {
   return !!files && !!thumbnail?.missing.value && untouched.value && savedPoster !== file?.url;
 }
+// 无缩略图或仍需截首帧时保持 auto 确保触发 loadeddata；仅作后台元数据读取或拖拽时降为 metadata。
+const preloadMode = computed(() => !thumbnail?.supported.value || posterPending() || (!isDragging.value && (attended.value || selected.value || fullscreen.value || playing.value || inDocument.value)) ? "auto" : "metadata");
 if (thumbnail && files) watch([thumbnail.missing, ready], async ([, loaded]) => {
   const source = video.value;
   const path = file?.url;
@@ -334,8 +362,8 @@ function mediaError(event: Event) {
 }
 
 let hoverTimer: number | undefined;
-watch([() => hoverPlaying, ready], ([hover, loaded], [wasHovered], onCleanup) => {
-  if (fullscreen.value) return;
+watch([() => hoverPlaying, ready, isDragging], ([hover, loaded, dragging], [wasHovered], onCleanup) => {
+  if (fullscreen.value || dragging) return;
   if (hover && loaded) {
     hoverTimer = window.setTimeout(() => {
       if (!fullscreen.value) void playVideo(true);
@@ -552,6 +580,7 @@ async function captureFrame(command: "current" | "first" | "last") {
 
     // 仍占位并保持加载状态，只是不绘制。
     &.posterHidden { visibility: hidden; }
+    &.draggingHidden { visibility: hidden; }
   }
   .posterImage {
     position: absolute;
@@ -660,6 +689,8 @@ async function captureFrame(command: "current" | "first" | "last") {
     }
   }
 }
+// 定高模式下外框尺寸由节点决定，拖拽时隐藏 video 脱离布局与合成；未定高模式保留 visibility 占位避免塌缩。
+.nodeSkeleton.resized .videoPlayer .videoPreview.draggingHidden { display: none; }
 .volumePanel {
   display: flex;
   flex-direction: column;

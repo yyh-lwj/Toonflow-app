@@ -8,7 +8,7 @@
     :downloadUrl="!exporting && outputFile ? previewUrl : ''"
     :downloadName="outputFile?.url.split(/[\\/]/).at(-1)"
     :mediaAspect="previewFile ? videoAspect : 0"
-    @pointerover="hovered = $event.pointerType !== 'touch' && !($event.target as Element).closest('.floatingSlot')"
+    @pointerover="hovered = $event.buttons === 0 && $event.pointerType !== 'touch' && !($event.target as Element).closest('.floatingSlot')"
     @pointerleave="hovered = false"
     @fullscreen="player?.enterFullscreen()">
     <template #topActions>
@@ -50,7 +50,7 @@
         :src="previewUrl"
         :file="previewFile"
         :eager="sizeUnknown"
-        :hoverPlaying="hovered && !task" />
+        :hoverPlaying="hovered && !task && !node.dragging" />
       <input ref="fileInput" class="fileInput" type="file" accept="video/*" aria-label="选择视频" :disabled="uploading || exporting || actions?.processing" @change="uploadVideo" />
       <div v-if="!task && !exporting && !outputs.video" class="emptyActions">
         <el-button

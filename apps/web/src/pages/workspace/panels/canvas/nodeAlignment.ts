@@ -31,21 +31,57 @@ function getNeighbors(box: Span, targets: Span[], distance: number) {
 // anchor 是选区上对齐的那条线（0 起边、1 中线、2 止边）；没有 anchor 表示按间距吸附。
 type Snap = { offset: number; anchor?: number };
 
-// 距离相同时先对齐后间距，对齐里先边后中线，同尺寸节点并排时只取边线。
-const getPriority = (snap: Snap) => snap.anchor === undefined ? 2 : snap.anchor === 1 ? 1 : 0;
-
 // 边与中线任意两两对齐，或让前后间距相等、延续相邻两节点的间距，取最近的一处。
-function findSnap(box: Span, targets: Span[], distance: number) {
-  const snaps: Snap[] = targets.flatMap(target => getAnchors(target).flatMap(to => getAnchors(box).map((from, anchor) => ({ offset: to - from, anchor }))));
+// 距离相同时先对齐后间距，对齐里先边后中线，同尺寸节点并排时只取边线。
+function findSnap(box: Span, targets: Span[], distance: number): Snap | undefined {
+  const boxStart = box.start;
+  const boxMid = (box.start + box.end) / 2;
+  const boxEnd = box.end;
+  let nearest = Infinity;
+  let abs0 = Infinity, offset0 = 0, anchor0 = 0;
+  let abs1 = Infinity, offset1 = 0;
+  let abs2 = Infinity, offset2 = 0;
+
+  function consider(offset: number, anchor?: number) {
+    const abs = Math.abs(offset);
+    if (abs > distance) return;
+    if (abs < nearest) nearest = abs;
+    if (anchor === undefined) {
+      if (abs < abs2) { abs2 = abs; offset2 = offset; }
+    } else if (anchor === 1) {
+      if (abs < abs1) { abs1 = abs; offset1 = offset; }
+    } else if (abs < abs0) {
+      abs0 = abs; offset0 = offset; anchor0 = anchor;
+    }
+  }
+
+  for (let i = 0; i < targets.length; i++) {
+    const target = targets[i]!;
+    const toStart = target.start;
+    const toMid = (target.start + target.end) / 2;
+    const toEnd = target.end;
+    consider(toStart - boxStart, 0);
+    consider(toStart - boxMid, 1);
+    consider(toStart - boxEnd, 2);
+    consider(toMid - boxStart, 0);
+    consider(toMid - boxMid, 1);
+    consider(toMid - boxEnd, 2);
+    consider(toEnd - boxStart, 0);
+    consider(toEnd - boxMid, 1);
+    consider(toEnd - boxEnd, 2);
+  }
+
   const { prev, prevPrev, next, nextNext } = getNeighbors(box, targets, distance);
-  const size = box.end - box.start;
-  if (prev && next && next.start - prev.end > size) snaps.push({ offset: (prev.end + next.start - size) / 2 - box.start });
-  if (prev && prevPrev && prev.start > prevPrev.end) snaps.push({ offset: prev.end + prev.start - prevPrev.end - box.start });
-  if (next && nextNext && nextNext.start > next.end) snaps.push({ offset: next.start - (nextNext.start - next.end) - size - box.start });
-  const valid = snaps.filter(snap => Math.abs(snap.offset) <= distance);
-  const nearest = Math.min(...valid.map(snap => Math.abs(snap.offset)));
+  const size = box.end - boxStart;
+  if (prev && next && next.start - prev.end > size) consider((prev.end + next.start - size) / 2 - boxStart);
+  if (prev && prevPrev && prev.start > prevPrev.end) consider(prev.end + prev.start - prevPrev.end - boxStart);
+  if (next && nextNext && nextNext.start > next.end) consider(next.start - (nextNext.start - next.end) - size - boxStart);
+
   // 不同锚点算出的偏移有浮点误差，相差 0.01 以内视为同一距离。
-  return valid.filter(snap => Math.abs(snap.offset) - nearest < 0.01).sort((a, b) => getPriority(a) - getPriority(b))[0];
+  if (nearest === Infinity) return;
+  if (abs0 - nearest < 0.01) return { offset: offset0, anchor: anchor0 };
+  if (abs1 - nearest < 0.01) return { offset: offset1, anchor: 1 };
+  if (abs2 - nearest < 0.01) return { offset: offset2 };
 }
 
 // 每个方向只画实际吸附的那一处：一条对齐线，或一组等间距标记。

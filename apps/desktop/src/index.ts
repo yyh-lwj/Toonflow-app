@@ -469,12 +469,14 @@ async function start() {
 
         const alignmentDelay = 80;
         const frameCheckInterval = 1000;
+        const settledCheckInterval = 5000;
         const autoHideInset = 2;
         let refreshedBounds = "";
         // WINDOWINFO 的 rcWindow、rcClient 和 MONITORINFO 的 rcWork 均为虚拟桌面坐标。
         const windowInfo = new Int32Array(15);
         windowInfo[0] = windowInfo.byteLength;
         const outerFrame = windowInfo.subarray(1, 5);
+        const lastRow = new Int32Array(4);
         const monitorInfo = new Int32Array(10);
         monitorInfo[0] = monitorInfo.byteLength;
         const currentBounds = () => `${windowInfo.subarray(1, 9)}/${monitorInfo.subarray(5, 9)}`;
@@ -483,46 +485,60 @@ async function start() {
             refreshedBounds = "";
             return;
           }
-          // 只改外框而客户区不变时 Windows 不发 move/resize。仅在可见的最大化窗口低频复核。
-          if (settled) alignmentTimer = setTimeout(alignMaximizedWindow, frameCheckInterval);
-          if (!native.GetWindowInfo(window, ptr(windowInfo))) return;
-          const [, left, top, right, bottom, clientLeft, clientTop, clientRight, clientBottom] = windowInfo;
-          // 恢复动画开始时最大化标记可能已生效，但窗口仍停在最小化位置。
-          if (clientRight <= clientLeft) return;
-          // 上下排列时顶部可能越过一整屏。优先相信贴底的最后一行，底边也错位时再用外框选屏。
-          const lastRow = new Int32Array([clientLeft, clientBottom - 1, clientRight, clientBottom]);
-          const bottomMonitor = native.MonitorFromRect(ptr(lastRow), 0);
-          if (!bottomMonitor || !native.GetMonitorInfoW(bottomMonitor, ptr(monitorInfo)) || clientBottom !== monitorInfo[8]) {
-            const nearest = native.MonitorFromRect(ptr(outerFrame), 2);
-            if (!nearest || !native.GetMonitorInfoW(nearest, ptr(monitorInfo))) return;
-          }
-          const [, , , , , workLeft, workTop, workRight, workBottom] = monitorInfo;
-          // 跨 DPI 后 WINDOWINFO 的边框字段可能仍是旧屏的值，从当前外框与客户区量取。
-          const borderX = clientLeft - left;
-          const borderY = clientBottom > clientTop ? bottom - clientBottom : borderX;
-          const frameTop = workTop - borderY;
-          // 保留系统给自动隐藏任务栏的微小间隙。动画期间先处理黑边，位置稳定后才调整外框。
-          const adjustFrame = settled && Math.max(
-            Math.abs(clientLeft - workLeft), Math.abs(top - frameTop),
-            Math.abs(clientRight - workRight), Math.abs(clientBottom - workBottom),
-          ) > autoHideInset;
-          if (!adjustFrame && clientTop === workTop) {
-            refreshedBounds = "";
-            return;
-          }
-          if (refreshedBounds && currentBounds() === refreshedBounds) return;
-          if (adjustFrame) {
-            const width = workRight - workLeft + borderX + (right - clientRight);
-            const height = workBottom - workTop + 2 * borderY;
-            if (!native.SetWindowPos(window, null, workLeft - borderX, frameTop, width, height, 0x14)) {
-              console.warn("恢复最大化窗口边界失败");
+          let nextInterval = frameCheckInterval;
+          try {
+            if (!native.GetWindowInfo(window, ptr(windowInfo))) return;
+            const [, left, top, right, bottom, clientLeft, clientTop, clientRight, clientBottom] = windowInfo;
+            // 恢复动画开始时最大化标记可能已生效，但窗口仍停在最小化位置。
+            if (clientRight <= clientLeft) return;
+            // 上下排列时顶部可能越过一整屏。优先相信贴底的最后一行，底边也错位时再用外框选屏。
+            lastRow[0] = clientLeft;
+            lastRow[1] = clientBottom - 1;
+            lastRow[2] = clientRight;
+            lastRow[3] = clientBottom;
+            const bottomMonitor = native.MonitorFromRect(ptr(lastRow), 0);
+            if (!bottomMonitor || !native.GetMonitorInfoW(bottomMonitor, ptr(monitorInfo)) || clientBottom !== monitorInfo[8]) {
+              const nearest = native.MonitorFromRect(ptr(outerFrame), 2);
+              if (!nearest || !native.GetMonitorInfoW(nearest, ptr(monitorInfo))) return;
+            }
+            const [, , , , , workLeft, workTop, workRight, workBottom] = monitorInfo;
+            // 跨 DPI 后 WINDOWINFO 的边框字段可能仍是旧屏的值，从当前外框与客户区量取。
+            const borderX = clientLeft - left;
+            const borderY = clientBottom > clientTop ? bottom - clientBottom : borderX;
+            const frameTop = workTop - borderY;
+            // 保留系统给自动隐藏任务栏的微小间隙。动画期间先处理黑边，位置稳定后才调整外框。
+            const adjustFrame = settled && Math.max(
+              Math.abs(clientLeft - workLeft), Math.abs(top - frameTop),
+              Math.abs(clientRight - workRight), Math.abs(clientBottom - workBottom),
+            ) > autoHideInset;
+            if (!adjustFrame && clientTop === workTop) {
+              refreshedBounds = "";
+              nextInterval = settledCheckInterval;
               return;
             }
+            if (refreshedBounds && currentBounds() === refreshedBounds) {
+              nextInterval = settledCheckInterval;
+              return;
+            }
+            if (adjustFrame) {
+              const width = workRight - workLeft + borderX + (right - clientRight);
+              const height = workBottom - workTop + 2 * borderY;
+              if (!native.SetWindowPos(window, null, workLeft - borderX, frameTop, width, height, 0x14)) {
+                console.warn("恢复最大化窗口边界失败");
+                return;
+              }
+            }
+            // 窗口就位后让 SDK 按当前屏重算客户区，不切换窗口状态。
+            if (!refreshFrame()) return;
+            // 仅忽略刷新后边界未变的移动和尺寸事件，不能用冷却时间跳过下一次跨屏或恢复。
+            if (settled && native.GetWindowInfo(window, ptr(windowInfo))) refreshedBounds = currentBounds();
+          } finally {
+            // 只改外框而客户区不变时 Windows 不发 move/resize。仅在可见的最大化窗口低频复核，稳定后拉长到 5000ms。
+            if (settled && !isClosing) {
+              clearTimeout(alignmentTimer);
+              alignmentTimer = setTimeout(alignMaximizedWindow, nextInterval);
+            }
           }
-          // 窗口就位后让 SDK 按当前屏重算客户区，不切换窗口状态。
-          if (!refreshFrame()) return;
-          // 仅忽略刷新后边界未变的移动和尺寸事件，不能用冷却时间跳过下一次跨屏或恢复。
-          if (settled && native.GetWindowInfo(window, ptr(windowInfo))) refreshedBounds = currentBounds();
         }
         // 跨屏时位置、尺寸和显示器事件会接连到达，等最后一次变化稳定后再检查。
         function queueAlignment() {

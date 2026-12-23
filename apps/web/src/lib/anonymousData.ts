@@ -177,7 +177,9 @@ export function registerAnonymousData() {
       visible = document.visibilityState === "visible";
       if (sequence === 0) recordPage();
       report();
-      interval = setInterval(report, 60_000);
+      interval = setInterval(() => {
+        if (document.visibilityState === "visible") report();
+      }, 60_000);
     },
     { immediate: true, flush: "sync" }
   );

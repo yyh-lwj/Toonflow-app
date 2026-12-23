@@ -804,10 +804,17 @@ watch(
         :deep(.el-card__body) {
           height: 100%;
           box-sizing: border-box;
-          overflow: auto;
         }
       }
     }
+  }
+
+  &.resized:not(.mediaSized) .cardContainer .contentCard :deep(.el-card__body) {
+    overflow: auto;
+  }
+
+  &.mediaSized .cardContainer .contentCard :deep(.el-card__body) {
+    overflow: hidden;
   }
 
   &.documentNode {

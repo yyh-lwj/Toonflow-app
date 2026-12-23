@@ -1,6 +1,7 @@
 <template>
   <el-card
     v-if="visible"
+    v-show="!dragging"
     class="selectionToolbar nodrag nopan nowheel"
     shadow="never"
     :bodyStyle="{ padding: '4px' }"
@@ -70,7 +71,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, ref, shallowRef, watch } from "vue";
 import { getRectOfNodes, useVueFlow, type GraphNode, type Node, type XYPosition } from "@vue-flow/core";
 import { ElButton, ElCard, ElColorPicker, ElMessage, ElPopover } from "element-plus";
 import {
@@ -88,6 +89,7 @@ const props = defineProps<{
   getSignal: () => AbortSignal;
   canDelete: boolean;
   disabled?: boolean;
+  dragging?: boolean;
 }>();
 const emit = defineEmits<{ deleteSelection: [] }>();
 const flow = useVueFlow();
@@ -135,7 +137,9 @@ watch(() => visible.value && hasGroup.value, value => {
   if (!value) colorMenuVisible.value = false;
 });
 const selectionBounds = computed(() => getRectOfNodes(flow.getSelectedNodes.value));
+const frozenToolbarStyle = shallowRef<Record<string, string>>({});
 const toolbarStyle = computed(() => {
+  if (props.dragging) return frozenToolbarStyle.value;
   const bounds = selectionBounds.value;
   const { x, y, zoom } = flow.viewport.value;
   return {
@@ -145,6 +149,7 @@ const toolbarStyle = computed(() => {
     "--canvasHeight": `${flow.dimensions.value.height}px`,
   };
 });
+watch(toolbarStyle, style => { if (!props.dragging) frozenToolbarStyle.value = style; }, { immediate: true, flush: "sync" });
 
 function changeGroupColor(color: string | null) {
   if (busy.value || props.disabled || !color) return;

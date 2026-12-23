@@ -3,6 +3,7 @@
     <selectionHandle
       v-if="!singleGroupSelected"
       ref="selectionHandleRef"
+      :dragging="dragging"
       @start="startSelectionConnection"
       @release="(event, nodes) => openMenu(event, true, [], undefined, nodes)" />
     <selectionHandle
@@ -10,6 +11,7 @@
       :key="group.id"
       ref="groupHandleRefs"
       :nodes="[group]"
+      :dragging="dragging"
       @start="startSelectionConnection"
       @release="(event, nodes) => openMenu(event, true, [], undefined, nodes)" />
   </div>
@@ -134,10 +136,11 @@ import {
   IconLayoutDashboard,
 } from "@tabler/icons-vue";
 
-const { remoteNodes = [], target, disabled = false, pasteNode, uploadFiles, saveSelection, canUndo = false, canRedo = false, selectionBusy = false, canCopyAssets, batchHistory } = defineProps<{
+const { remoteNodes = [], target, disabled = false, dragging = false, pasteNode, uploadFiles, saveSelection, canUndo = false, canRedo = false, selectionBusy = false, canCopyAssets, batchHistory } = defineProps<{
   target?: WorkspaceTarget;
   remoteNodes?: { type: string; label: string }[];
   disabled?: boolean;
+  dragging?: boolean;
   pasteNode?: (position: { x: number; y: number }) => Promise<boolean>;
   uploadFiles?: (position: { x: number; y: number }) => void;
   saveSelection?: (nodes: GraphNode[]) => void;
