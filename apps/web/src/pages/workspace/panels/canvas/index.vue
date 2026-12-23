@@ -315,12 +315,51 @@ const assetsVisible = ref(false);
 const assetLibraryRef = ref<InstanceType<typeof assetLibrary>>();
 const edgeDisconnect = ref<{ id: string; x: number; y: number }>();
 const flow = useVueFlow(props.runtimeKey);
+let dragCopy: ReturnType<InstanceType<typeof selectionToolbar>["startDragCopy"]>;
+const nodeAlignment = useNodeAlignment(flow);
+const pendingPositions = new Map<GraphNode, XYPosition>();
+let dragFrame: number | undefined;
+
+function clearDragFrame() {
+  if (dragFrame !== undefined) cancelAnimationFrame(dragFrame);
+  dragFrame = undefined;
+  pendingPositions.clear();
+}
+
+function flushDragPositions() {
+  if (dragFrame === undefined) return;
+  const moved: GraphNode[] = [];
+  for (const [node, position] of pendingPositions) {
+    if (flow.findNode(node.id) !== node) continue;
+    node.position = position;
+    node.dragging = true;
+    moved.push(node);
+  }
+  clearDragFrame();
+  nodeAlignment.snap(moved, false);
+}
+
+onScopeDispose(clearDragFrame);
 // 画布自己应用节点和连线的变化（applyDefault 为 false）：Vue Flow 默认把每条变化拿到整个节点数组里逐个找，
 // 几千个节点一起量完尺寸时是平方级，打开这类画布要多卡几百毫秒。尺寸 Vue Flow 量完已经直接写进节点，
 // 只有缩放手柄（NodeResizer）和 expandParent 还要它另行处理，画布都没用到，其余变化照常交给它。
 flow.onNodesChange(changes => {
+  if (!changes.length) return;
+  // Vue Flow 先发整批位置，再发 nodeDrag。松手只发 dragging=false，要先补上最后一帧。
+  // 拖动复制要在同一事件中还原原件，expandParent 要由 Vue Flow 调整父节点，保留同步路径。
+  if (!dragCopy && changes.every(change => change.type === "position")
+    && changes.every(change => change.dragging && change.position && !flow.findNode(change.id)?.expandParent)) {
+    for (const change of changes) {
+      const node = flow.findNode(change.id);
+      if (node) pendingPositions.set(node, change.position!);
+    }
+    dragFrame ??= requestAnimationFrame(flushDragPositions);
+    return;
+  }
   const rest = changes.filter(change => change.type !== "dimensions" || change.updateStyle || change.resizing !== undefined || flow.findNode(change.id)?.expandParent);
-  if (rest.length) flow.applyNodeChanges(rest);
+  if (!rest.length) return;
+  flushDragPositions();
+  flow.applyNodeChanges(rest);
 });
 flow.onEdgesChange(changes => flow.applyEdgeChanges(changes));
 const deferredNodes = useDeferredNodes(flow);
@@ -341,9 +380,8 @@ provide("nodeDocument", nodeDocument);
 onScopeDispose(anonymousData.observeCanvas(() => props.active && canvasId.value
   ? { nodes: flow.nodes.value, edgeCount: flow.edges.value.length }
   : undefined));
-let dragCopy: ReturnType<InstanceType<typeof selectionToolbar>["startDragCopy"]>;
-const nodeAlignment = useNodeAlignment(flow);
 flow.onNodeDragStart(({ event, nodes }) => {
+  canvasElement.value?.toggleAttribute("data-dragging-nodes", true);
   dragCopy = undefined;
   nodeAlignment.start(nodes);
   if (!props.active || props.settingsVisible) return;
@@ -355,10 +393,13 @@ flow.onNodeDragStart(({ event, nodes }) => {
 });
 // 先吸附再交给拖动复制，副本跟随吸附后的位置。
 flow.onNodeDrag(({ nodes }) => {
+  if (dragFrame !== undefined) return;
   nodeAlignment.snap(nodes, !!dragCopy);
   dragCopy?.update();
 });
 flow.onNodeDragStop(({ nodes }) => {
+  flushDragPositions();
+  canvasElement.value?.removeAttribute("data-dragging-nodes");
   nodeAlignment.stop();
   const copy = dragCopy;
   dragCopy = undefined;
@@ -1171,6 +1212,7 @@ function scheduleCanvasChange() {
 const elementSaveWatchers = new Map<Node | Edge, () => void>();
 const nodeRuntimeFields = new Set([
   "data",
+  "position",
   "computedPosition",
   "handleBounds",
   "selected",
@@ -1203,18 +1245,23 @@ watch(
       if (elementSaveWatchers.has(element)) continue;
       changes++;
       local = collab.added(element) || local;
-      // 与 toObject 排除的运行态字段保持一致，其他自定义持久字段仍参与自动保存。
+      // 排除运行态字段和单独监听的 data、position，其他自定义持久字段仍参与自动保存。
       const runtimeFields = isNode(element) ? nodeRuntimeFields : edgeRuntimeFields;
       // 延后挂载的节点在挂载时写入自己的数据不算修改，和打开画布时一起挂载的节点一样。
       const changed = () => !deferredNodes.mounting.has(element.id) && collab.changed(element);
+      const onStructureChange = () => { if (changed()) scheduleCanvasChange(); };
       const stopFields = watch(
         () =>
           Object.keys(element)
             .filter((key) => !runtimeFields.has(key))
             .map((key) => Reflect.get(element, key)),
-        () => { if (changed()) scheduleCanvasChange(); },
+        onStructureChange,
         { deep: true, flush: "post" }
       );
+      // 拖动时只比较坐标，不逐帧深度遍历样式等字段。吸附在同一位置时也无需重复触发保存。
+      const stopPosition = isNode(element)
+        ? watch([() => element.position.x, () => element.position.y], onStructureChange, { flush: "post" })
+        : undefined;
       // 独立正文的加载和同步不改变画布 JSON，不能把包含旧标题的整节点当成本地修改回发。
       const stopData = watch(() => JSON.stringify(element.data), () => { if (changed()) scheduleCanvasSave(); }, { flush: "post" });
       const stopName = isNode(element)
@@ -1257,6 +1304,7 @@ watch(
       }
       elementSaveWatchers.set(element, () => {
         stopFields();
+        stopPosition?.();
         stopData();
         stopName();
         stopDimensions();
@@ -1295,6 +1343,8 @@ watch(
     resetCanvasKeys();
     // 同一实例只在重新装载画布时失效；重命名仅更新保存路径。
     if (directory !== previousDirectory || !fileName || !previousFileName) {
+      clearDragFrame();
+      canvasElement.value?.removeAttribute("data-dragging-nodes");
       mediaResults.cancelAll();
       canvasController.abort(new Error("画布已重新加载，本次画布调用已停止"));
       canvasController = new AbortController();
@@ -1312,7 +1362,11 @@ watch(
 
 // ACT: 切换显示面板不会卸载画布；仅清理交互，不中断本轮工具调用。
 watch(() => props.active, (active) => {
-  if (!active) assetsVisible.value = false;
+  if (!active) {
+    flushDragPositions();
+    canvasElement.value?.removeAttribute("data-dragging-nodes");
+    assetsVisible.value = false;
+  }
   edgeDisconnect.value = undefined;
   dragCopy = undefined;
   pointerPosition = undefined;
@@ -1332,6 +1386,7 @@ function flushCanvasSave(action?: () => Promise<void>): Promise<void> {
 async function saveCanvasState(action?: () => Promise<void>) {
   if (saveCancelled) throw new Error("画布保存已取消");
   if (collabPaused.value) throw new Error("协同连接已中断，画布已暂停保存");
+  flushDragPositions();
   await Promise.all(persistentNodes.value.map((node) => useNodeEvent(node.id, flow).emit("save")));
   await nextTick();
   if (saveCancelled) throw new Error("画布保存已取消");
@@ -2034,6 +2089,11 @@ const defaultEdgeOptions = markRaw({
     will-change: transform;
   }
 
+  // 框选拖动时 dragging 只挂在选区矩形上，节点本身只带 selected。
+  &[data-dragging-nodes] :deep(.vue-flow__node:is(.selected, .dragging)) {
+    will-change: transform;
+  }
+
   &.edgesHidden :deep(.vue-flow__edges:not(:has(.edgeNodeActive))) {
     display: none;
   }
@@ -2046,7 +2106,8 @@ const defaultEdgeOptions = markRaw({
     stroke: var(--canvasEdgeColor);
   }
 
-  &[data-moving-selection] :deep(.vue-flow__edge.animated .vue-flow__edge-path) {
+  &[data-moving-selection] :deep(.vue-flow__edge.animated .vue-flow__edge-path),
+  &[data-dragging-nodes] :deep(.vue-flow__edge.animated .vue-flow__edge-path) {
     animation-play-state: paused;
   }
 
