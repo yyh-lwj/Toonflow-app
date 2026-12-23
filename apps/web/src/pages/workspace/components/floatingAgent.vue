@@ -267,4 +267,9 @@ onBeforeUnmount(() => {
     }
   }
 }
+
+:global(html[data-canvas-dragging] .floatingAgent) {
+  background: var(--el-bg-color-overlay) !important;
+  backdrop-filter: none !important;
+}
 </style>

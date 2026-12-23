@@ -1,6 +1,7 @@
 import axios from "axios";
 import { actualPlatform } from "./platform";
 import { toValue, type MaybeRefOrGetter } from "vue";
+import { thumbnailKind } from "@toonflow/node-shared/mediaTypes";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { currentUser } from "@/stores/multiTenant";
 import client from "./workspaceClient";
@@ -27,6 +28,24 @@ async function saveContent(content: string | Blob | ArrayBuffer, params: Record<
       || (error.response && ![502, 503, 504].includes(error.response.status))) throw error;
     return save();
   }
+}
+
+const maxVideoSizeConcurrency = 2;
+const sizeInFlight = new Map<string, Promise<{ width: number; height: number }>>();
+let videoSizeRunning = 0;
+const videoSizeQueue: (() => void)[] = [];
+
+function runVideoSizeQuery<T>(task: () => Promise<T>): Promise<T> {
+  const execute = async () => {
+    videoSizeRunning++;
+    try { return await task(); }
+    finally {
+      videoSizeRunning--;
+      videoSizeQueue.shift()?.();
+    }
+  };
+  if (videoSizeRunning < maxVideoSizeConcurrency) return execute();
+  return new Promise<void>(resolve => videoSizeQueue.push(resolve)).then(execute);
 }
 
 export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | undefined>) {
@@ -73,15 +92,27 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     return { url: Promise.resolve(url), release() {} };
   }
 
-  // 画布缩小显示用的缩略图：最长边不超过 size（档位见 thumbnailSizes），服务端在原文件所在目录生成并保存，地址同样只由目录、路径和档位决定。
+  // 画布缩小显示用的缩略图：最长边不超过 size（视频封面封顶 512 档），服务端在原文件所在目录生成并保存，地址同样只由目录、路径和档位决定。
   function thumbnailUrl(path: string, size: number) {
-    return new URL(`/api/workspaces/files/read?${new URLSearchParams({ directory: getDirectory(), path, thumbnail: String(size) })}`, window.location.origin).href;
+    const resolvedSize = thumbnailKind(path) === "video" ? Math.min(size, 512) : size;
+    return new URL(`/api/workspaces/files/read?${new URLSearchParams({ directory: getDirectory(), path, thumbnail: String(resolvedSize) })}`, window.location.origin).href;
   }
 
-  // 图片的像素尺寸由服务端从文件头读出，页面不用为了排版和显示分辨率下载原图。
-  async function imageSize(path: string) {
-    const { data } = await client.get<{ data: { width: number; height: number } }>("/read", { params: { directory: getDirectory(), path, imageSize: true } });
-    return data.data;
+  // 媒体的像素尺寸由服务端读取（图片读文件头，视频经 ffprobe 限流探测），按文件去重并限制视频探测并发。
+  function imageSize(path: string) {
+    const dir = getDirectory();
+    const key = JSON.stringify([dir, path]);
+    const existing = sizeInFlight.get(key);
+    if (existing) return existing;
+    const request = async () => {
+      const { data } = await client.get<{ data: { width: number; height: number } }>("/read", { params: { directory: dir, path, imageSize: true } });
+      return data.data;
+    };
+    const promise = (thumbnailKind(path) === "video" ? runVideoSizeQuery(request) : request()).finally(() => {
+      if (sizeInFlight.get(key) === promise) sizeInFlight.delete(key);
+    });
+    sizeInFlight.set(key, promise);
+    return promise;
   }
 
   async function readText(path: string, maxBytes?: number, signal?: AbortSignal) {

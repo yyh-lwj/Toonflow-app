@@ -108,6 +108,7 @@ import promptInput from "@toonflow/node-shared/promptInput";
 import { getPlatformName, groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
 import modelLabel from "@toonflow/node-shared/modelLabel";
 import modelSelect from "@toonflow/node-shared/modelSelect";
+import { useNodeVisible } from "@toonflow/node-shared/mediaThumbnail";
 
 defineOptions({
   inheritAttrs: false,
@@ -169,7 +170,26 @@ const cancelling = ref(false);
 const progress = ref(0);
 const progressLabel = ref("");
 const errorMessage = ref("");
+const visible = useNodeVisible();
 const previewUrl = files.useFileUrl(source, error => { previewFailed.value = true; errorMessage.value = readError(error, "视频读取失败"); });
+watch([() => source.value?.url, visible], ([path, shown], _previous, onCleanup) => {
+  if (!path || !shown || metadata.width) return;
+  let current = true;
+  const timer = window.setTimeout(() => {
+    let query: Promise<{ width: number; height: number }> | undefined;
+    try { query = files.getWorkspaceFiles().imageSize?.(path); } catch { return; }
+    if (!query) return;
+    void query.then(size => {
+      if (!current || metadata.width) return;
+      metadata.width = size.width;
+      metadata.height = size.height;
+    }, () => {});
+  }, 150);
+  onCleanup(() => {
+    current = false;
+    window.clearTimeout(timer);
+  });
+}, { immediate: true });
 const busy = computed(() => processing.value || uploading.value || !!player.value?.capturing);
 const hasDimensions = computed(() => settings.frames || settings.clips || settings.audio);
 const lastResultMatches = computed(() => !!lastResult.value && resultSource.value === source.value?.url);

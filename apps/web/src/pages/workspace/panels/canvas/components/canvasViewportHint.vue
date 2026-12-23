@@ -9,56 +9,70 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, inject, onBeforeUnmount, ref, watch } from "vue";
 import { useVueFlow } from "@vue-flow/core";
 import { IconX } from "@tabler/icons-vue";
 
-const { nodes, dimensions, vueFlowRef, fitView } = useVueFlow();
+const { getNodes, viewport, dimensions, fitView } = useVueFlow();
+const isCanvasDragging = inject<() => boolean>("canvasDragging", () => false);
+const registerDragEnd = inject<((listener: () => void) => () => void) | undefined>("registerCanvasDragEnd", undefined);
 const dismissed = ref(false);
 const allOutside = ref(false);
-const hasPendingNode = computed(() => nodes.value.some(node => !node.hidden && (node.dragging || !node.dimensions.width || !node.dimensions.height)));
-const viewportEmpty = computed(() => allOutside.value && dimensions.value.width > 0 && dimensions.value.height > 0 && !hasPendingNode.value);
+const viewportEmpty = computed(() => allOutside.value && dimensions.value.width > 0 && dimensions.value.height > 0);
+let timer: ReturnType<typeof setTimeout> | undefined;
 
-watch(vueFlowRef, (surface, _, cleanup) => {
-  const layer = surface?.querySelector(".vue-flow__nodes");
-  if (!surface || !layer) return;
-  const visible = new Set<Element>();
-  function update() {
-    allOutside.value = !!layer?.childElementCount && !visible.size;
-  }
-  const intersections = new IntersectionObserver(entries => {
-    for (const entry of entries) {
-      if (entry.target.parentElement === layer && entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0) visible.add(entry.target);
-      else visible.delete(entry.target);
-    }
-    update();
-  }, { root: surface, threshold: Number.EPSILON });
-  function observe(element: Element) {
-    // 首次相交结果在下一帧返回，挂载期间先不显示空视口提示。
-    visible.add(element);
-    intersections.observe(element);
-  }
-  const changes = new MutationObserver(records => {
-    for (const record of records) {
-      for (const node of record.removedNodes) {
-        if (!(node instanceof Element)) continue;
-        intersections.unobserve(node);
-        visible.delete(node);
-      }
-      for (const node of record.addedNodes) {
-        if (node instanceof Element) observe(node);
-      }
-    }
-    update();
-  });
-  for (const element of layer.children) observe(element);
-  changes.observe(layer, { childList: true });
-  cleanup(() => {
-    changes.disconnect();
-    intersections.disconnect();
+// 替代全节点 IntersectionObserver 与 MutationObserver：防抖后按视口坐标做一次早退扫描，拖拽期完全暂停。
+function checkViewportEmpty() {
+  if (isCanvasDragging()) return;
+  const width = dimensions.value.width;
+  const height = dimensions.value.height;
+  if (!(width > 0 && height > 0)) {
     allOutside.value = false;
-  });
-}, { immediate: true, flush: "post" });
+    return;
+  }
+  const nodes = getNodes.value;
+  if (!nodes.length) {
+    allOutside.value = false;
+    return;
+  }
+  const { x, y, zoom } = viewport.value;
+  const viewLeft = -x / zoom;
+  const viewTop = -y / zoom;
+  const viewRight = (width - x) / zoom;
+  const viewBottom = (height - y) / zoom;
+  let visibleCount = 0;
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i]!;
+    if (node.hidden) continue;
+    visibleCount++;
+    const nw = node.dimensions.width;
+    const nh = node.dimensions.height;
+    if (!(nw > 0 && nh > 0)) {
+      allOutside.value = false;
+      return;
+    }
+    const nx = node.computedPosition.x;
+    const ny = node.computedPosition.y;
+    if (nx < viewRight && nx + nw > viewLeft && ny < viewBottom && ny + nh > viewTop) {
+      allOutside.value = false;
+      return;
+    }
+  }
+  allOutside.value = visibleCount > 0;
+}
+
+function scheduleCheck() {
+  clearTimeout(timer);
+  if (isCanvasDragging()) return;
+  timer = setTimeout(checkViewportEmpty, 150);
+}
+
+watch([() => viewport.value.x, () => viewport.value.y, () => viewport.value.zoom, () => dimensions.value.width, () => dimensions.value.height, () => getNodes.value.length], scheduleCheck, { immediate: true });
+const stopDragEnd = registerDragEnd?.(scheduleCheck);
+onBeforeUnmount(() => {
+  clearTimeout(timer);
+  stopDragEnd?.();
+});
 
 watch(viewportEmpty, empty => {
   if (!empty) dismissed.value = false;
@@ -125,8 +139,8 @@ watch(viewportEmpty, empty => {
 }
 
 @container canvasWorkspace (max-width: 768px) {
-  .vue-flow:has(.canvasMiniMap) .canvasViewportHint { bottom: 230px; }
-  [data-canvas-layout="default"] .vue-flow:has(.canvasMiniMap) .canvasViewportHint { bottom: 270px; }
+  .vue-flow.hasMiniMap .canvasViewportHint { bottom: 230px; }
+  [data-canvas-layout="default"] .vue-flow.hasMiniMap .canvasViewportHint { bottom: 270px; }
 }
 
 @container canvasWorkspace (max-width: 390px) {
@@ -138,5 +152,10 @@ watch(viewportEmpty, empty => {
       max-width: calc(100% - 84px);
     }
   }
+}
+
+:global(html[data-canvas-dragging] .canvasViewportHint) {
+  background: var(--el-bg-color-overlay) !important;
+  backdrop-filter: none !important;
 }
 </style>

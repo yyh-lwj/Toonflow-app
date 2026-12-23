@@ -1,26 +1,15 @@
 <template>
-  <svg v-show="paths.alignment || paths.spacing" class="alignmentGuides" aria-hidden="true">
-    <path v-show="paths.alignment" :d="paths.alignment" />
-    <path v-show="paths.spacing" class="spacingGuide" :d="paths.spacing" />
+  <svg v-show="paths.value.alignment || paths.value.spacing" class="alignmentGuides" aria-hidden="true">
+    <path v-show="paths.value.alignment" :d="paths.value.alignment" />
+    <path v-show="paths.value.spacing" class="spacingGuide" :d="paths.value.spacing" />
   </svg>
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
 import type { useNodeAlignment } from "../nodeAlignment";
 
-// 传入计算属性本身，由本组件渲染时读取：辅助线在拖动吸附时逐帧变化，只重渲本组件；
-// 在 VueFlow 插槽里直接读取会让 VueFlow 及插槽内的全部面板逐帧重渲。
-const props = defineProps<{ lines: ReturnType<typeof useNodeAlignment>["lines"] }>();
-
-// 对齐线、间距标记各合成一条常驻路径，吸附变化时只改 d 属性：逐条增删元素会让画布在拖动中反复重算样式和布局。
-const paths = computed(() => {
-  const toPath = (spacing: boolean) => props.lines.value
-    .filter(line => !!line.class === spacing)
-    .map(({ x1, y1, x2, y2 }) => `M${x1} ${y1}L${x2} ${y2}`)
-    .join("");
-  return { alignment: toPath(false), spacing: toPath(true) };
-});
+// 直接接收 shallowRef：吸附路径已在 nodeAlignment 内零分配生成并去重，只在本组件内读取，避免重渲整个画布页。
+defineProps<{ paths: ReturnType<typeof useNodeAlignment>["paths"] }>();
 </script>
 
 <style lang="scss" scoped>

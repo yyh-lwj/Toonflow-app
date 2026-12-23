@@ -1,52 +1,104 @@
-import { computed, shallowRef } from "vue";
+import { shallowRef } from "vue";
 import type { GraphNode, useVueFlow } from "@vue-flow/core";
 import { getSelectionTree } from "./selectionNodes";
 
-type Rect = { left: number; right: number; top: number; bottom: number };
-type Axis = "x" | "y";
-// 矩形在某一轴上的投影：start/end 沿该轴，crossStart/crossEnd 沿另一轴。
-type Span = { start: number; end: number; crossStart: number; crossEnd: number };
-type Guide = { along: [number, number]; across: [number, number]; spacing?: boolean };
+type Rect = { left: number; right: number; top: number; bottom: number; midX: number; midY: number };
+type Axis = 0 | 1; // 0 = x, 1 = y
+type Neighbors = {
+  prev: Rect | undefined;
+  prevPrev: Rect | undefined;
+  next: Rect | undefined;
+  nextNext: Rect | undefined;
+};
+// anchor: 0 起边、1 中线、2 止边、-1 间距吸附。
+type SnapResult = { found: boolean; offset: number; anchor: number };
 
 // 吸附距离与间距标记端点长度按屏幕像素计。
 const snapDistance = 6;
 const tickSize = 4;
 const tolerance = 0.5;
 
-const project = (rect: Rect, axis: Axis): Span => axis === "x"
-  ? { start: rect.left, end: rect.right, crossStart: rect.top, crossEnd: rect.bottom }
-  : { start: rect.top, end: rect.bottom, crossStart: rect.left, crossEnd: rect.right };
-const getAnchors = (span: Span) => [span.start, (span.start + span.end) / 2, span.end];
+function axisStart(rect: Rect, axis: Axis) { return axis === 0 ? rect.left : rect.top; }
+function axisEnd(rect: Rect, axis: Axis) { return axis === 0 ? rect.right : rect.bottom; }
+function axisMid(rect: Rect, axis: Axis) { return axis === 0 ? rect.midX : rect.midY; }
+function crossStartOf(rect: Rect, axis: Axis) { return axis === 0 ? rect.top : rect.left; }
+function crossEndOf(rect: Rect, axis: Axis) { return axis === 0 ? rect.bottom : rect.right; }
 
-// 同一行（列）与选区交叠的节点里，取选区前后最近的节点及其外侧相邻节点。
-function getNeighbors(box: Span, targets: Span[], distance: number) {
-  const row = targets.filter(target => target.crossStart < box.crossEnd && target.crossEnd > box.crossStart);
-  const before = (edge: number) => row.reduce<Span | undefined>((best, target) => target.end <= edge && (!best || target.end > best.end) ? target : best, undefined);
-  const after = (edge: number) => row.reduce<Span | undefined>((best, target) => target.start >= edge && (!best || target.start < best.start) ? target : best, undefined);
-  const prev = before(box.start + distance);
-  const next = after(box.end - distance);
-  return { prev, prevPrev: prev && before(prev.start), next, nextNext: next && after(next.end) };
+// 同一行（列）与选区交叠的节点里，就地写入选区前后最近的节点及其外侧相邻节点，避免每帧分配数组或对象。
+function fillNeighbors(
+  axis: Axis,
+  boxStart: number,
+  boxEnd: number,
+  crossStart: number,
+  crossEnd: number,
+  targets: Rect[],
+  distance: number,
+  out: Neighbors,
+) {
+  let prev: Rect | undefined;
+  let prevEnd = -Infinity;
+  let next: Rect | undefined;
+  let nextStart = Infinity;
+  const prevLimit = boxStart + distance;
+  const nextLimit = boxEnd - distance;
+  for (let i = 0; i < targets.length; i++) {
+    const target = targets[i]!;
+    if (crossStartOf(target, axis) >= crossEnd || crossEndOf(target, axis) <= crossStart) continue;
+    const end = axisEnd(target, axis);
+    const start = axisStart(target, axis);
+    if (end <= prevLimit && (!prev || end > prevEnd)) { prev = target; prevEnd = end; }
+    if (start >= nextLimit && (!next || start < nextStart)) { next = target; nextStart = start; }
+  }
+  let prevPrev: Rect | undefined;
+  let prevPrevEnd = -Infinity;
+  let nextNext: Rect | undefined;
+  let nextNextStart = Infinity;
+  const prevStart = prev ? axisStart(prev, axis) : -Infinity;
+  const nextEnd = next ? axisEnd(next, axis) : Infinity;
+  if (prev || next) {
+    for (let i = 0; i < targets.length; i++) {
+      const target = targets[i]!;
+      if (crossStartOf(target, axis) >= crossEnd || crossEndOf(target, axis) <= crossStart) continue;
+      if (prev) {
+        const end = axisEnd(target, axis);
+        if (end <= prevStart && (!prevPrev || end > prevPrevEnd)) { prevPrev = target; prevPrevEnd = end; }
+      }
+      if (next) {
+        const start = axisStart(target, axis);
+        if (start >= nextEnd && (!nextNext || start < nextNextStart)) { nextNext = target; nextNextStart = start; }
+      }
+    }
+  }
+  out.prev = prev;
+  out.prevPrev = prevPrev;
+  out.next = next;
+  out.nextNext = nextNext;
 }
 
-// anchor 是选区上对齐的那条线（0 起边、1 中线、2 止边）；没有 anchor 表示按间距吸附。
-type Snap = { offset: number; anchor?: number };
-
 // 边与中线任意两两对齐，或让前后间距相等、延续相邻两节点的间距，取最近的一处。
-// 距离相同时先对齐后间距，对齐里先边后中线，同尺寸节点并排时只取边线。
-function findSnap(box: Span, targets: Span[], distance: number): Snap | undefined {
-  const boxStart = box.start;
-  const boxMid = (box.start + box.end) / 2;
-  const boxEnd = box.end;
+// 距离相同时先对齐后间距，对齐里先边后中线，同尺寸节点并排时只取边线。全程零分配。
+function findAxisSnap(
+  axis: Axis,
+  boxStart: number,
+  boxMid: number,
+  boxEnd: number,
+  crossStart: number,
+  crossEnd: number,
+  targets: Rect[],
+  distance: number,
+  neighbors: Neighbors,
+  out: SnapResult,
+) {
   let nearest = Infinity;
   let abs0 = Infinity, offset0 = 0, anchor0 = 0;
   let abs1 = Infinity, offset1 = 0;
   let abs2 = Infinity, offset2 = 0;
 
-  function consider(offset: number, anchor?: number) {
+  function consider(offset: number, anchor: number) {
     const abs = Math.abs(offset);
     if (abs > distance) return;
     if (abs < nearest) nearest = abs;
-    if (anchor === undefined) {
+    if (anchor === -1) {
       if (abs < abs2) { abs2 = abs; offset2 = offset; }
     } else if (anchor === 1) {
       if (abs < abs1) { abs1 = abs; offset1 = offset; }
@@ -57,9 +109,9 @@ function findSnap(box: Span, targets: Span[], distance: number): Snap | undefine
 
   for (let i = 0; i < targets.length; i++) {
     const target = targets[i]!;
-    const toStart = target.start;
-    const toMid = (target.start + target.end) / 2;
-    const toEnd = target.end;
+    const toStart = axisStart(target, axis);
+    const toMid = axisMid(target, axis);
+    const toEnd = axisEnd(target, axis);
     consider(toStart - boxStart, 0);
     consider(toStart - boxMid, 1);
     consider(toStart - boxEnd, 2);
@@ -71,120 +123,272 @@ function findSnap(box: Span, targets: Span[], distance: number): Snap | undefine
     consider(toEnd - boxEnd, 2);
   }
 
-  const { prev, prevPrev, next, nextNext } = getNeighbors(box, targets, distance);
-  const size = box.end - boxStart;
-  if (prev && next && next.start - prev.end > size) consider((prev.end + next.start - size) / 2 - boxStart);
-  if (prev && prevPrev && prev.start > prevPrev.end) consider(prev.end + prev.start - prevPrev.end - boxStart);
-  if (next && nextNext && nextNext.start > next.end) consider(next.start - (nextNext.start - next.end) - size - boxStart);
+  fillNeighbors(axis, boxStart, boxEnd, crossStart, crossEnd, targets, distance, neighbors);
+  const { prev, prevPrev, next, nextNext } = neighbors;
+  const size = boxEnd - boxStart;
+  if (prev && next) {
+    const prevEnd = axisEnd(prev, axis);
+    const nextStart = axisStart(next, axis);
+    if (nextStart - prevEnd > size) consider((prevEnd + nextStart - size) / 2 - boxStart, -1);
+  }
+  if (prev && prevPrev) {
+    const prevStart = axisStart(prev, axis);
+    const prevPrevEnd = axisEnd(prevPrev, axis);
+    if (prevStart > prevPrevEnd) consider(axisEnd(prev, axis) + prevStart - prevPrevEnd - boxStart, -1);
+  }
+  if (next && nextNext) {
+    const nextEnd = axisEnd(next, axis);
+    const nextNextStart = axisStart(nextNext, axis);
+    if (nextNextStart > nextEnd) consider(axisStart(next, axis) - (nextNextStart - nextEnd) - size - boxStart, -1);
+  }
 
+  if (nearest === Infinity) {
+    out.found = false;
+    out.offset = 0;
+    out.anchor = -1;
+    return;
+  }
+  out.found = true;
   // 不同锚点算出的偏移有浮点误差，相差 0.01 以内视为同一距离。
-  if (nearest === Infinity) return;
-  if (abs0 - nearest < 0.01) return { offset: offset0, anchor: anchor0 };
-  if (abs1 - nearest < 0.01) return { offset: offset1, anchor: 1 };
-  if (abs2 - nearest < 0.01) return { offset: offset2 };
+  if (abs0 - nearest < 0.01) { out.offset = offset0; out.anchor = anchor0; return; }
+  if (abs1 - nearest < 0.01) { out.offset = offset1; out.anchor = 1; return; }
+  out.offset = offset2;
+  out.anchor = -1;
 }
 
-// 每个方向只画实际吸附的那一处：一条对齐线，或一组等间距标记。
-function getGuides(box: Span, targets: Span[], snap: Snap | undefined): Guide[] {
-  if (!snap) return [];
-  if (snap.anchor !== undefined) {
-    // 对齐线从选区延伸到这条线上最远的节点。
-    const value = getAnchors(box)[snap.anchor];
-    const aligned = targets.filter(target => getAnchors(target).some(anchor => Math.abs(anchor - value) <= tolerance));
-    return [{ along: [value, value], across: [Math.min(box.crossStart, ...aligned.map(target => target.crossStart)), Math.max(box.crossEnd, ...aligned.map(target => target.crossEnd))] }];
+function appendLine(axis: Axis, along1: number, along2: number, across1: number, across2: number, zoom: number, viewX: number, viewY: number, spacing: boolean) {
+  const x1 = (axis === 0 ? along1 : across1) * zoom + viewX;
+  const x2 = (axis === 0 ? along2 : across2) * zoom + viewX;
+  const y1 = (axis === 0 ? across1 : along1) * zoom + viewY;
+  const y2 = (axis === 0 ? across2 : along2) * zoom + viewY;
+  let path = `M${x1} ${y1}L${x2} ${y2}`;
+  if (!spacing) return path;
+  if (axis === 0) {
+    path += `M${x1} ${y1 - tickSize}L${x1} ${y1 + tickSize}M${x2} ${y2 - tickSize}L${x2} ${y2 + tickSize}`;
+  } else {
+    path += `M${x1 - tickSize} ${y1}L${x1 + tickSize} ${y1}M${x2 - tickSize} ${y2}L${x2 + tickSize} ${y2}`;
   }
-  // 相等的间距各画一段标记，放在两节点交叠范围的中间。
-  const guides: Guide[] = [];
-  const { prev, prevPrev, next, nextNext } = getNeighbors(box, targets, tolerance);
-  const gapBefore = prev ? box.start - prev.end : 0;
-  const gapAfter = next ? next.start - box.end : 0;
-  // 以间距前侧的节点为键，同一段间距只画一次。
-  const gaps = new Map<Span, Span>();
-  if (prev && next && gapBefore > tolerance && Math.abs(gapBefore - gapAfter) <= tolerance) gaps.set(prev, box).set(box, next);
-  if (prev && prevPrev && gapBefore > tolerance && Math.abs(gapBefore - (prev.start - prevPrev.end)) <= tolerance) gaps.set(prevPrev, prev).set(prev, box);
-  if (next && nextNext && gapAfter > tolerance && Math.abs(gapAfter - (nextNext.start - next.end)) <= tolerance) gaps.set(box, next).set(next, nextNext);
-  for (const [from, to] of gaps) {
-    const cross = (Math.max(from.crossStart, to.crossStart) + Math.min(from.crossEnd, to.crossEnd)) / 2;
-    guides.push({ along: [from.end, to.start], across: [cross, cross], spacing: true });
-  }
-  return guides;
+  return path;
 }
 
 export function useNodeAlignment(flow: ReturnType<typeof useVueFlow>) {
-  const guides = shallowRef<{ axis: Axis; guide: Guide }[]>([]);
-  const lines = computed(() => {
-    // 无辅助线时不依赖视口，平移缩放时不重算、不重渲辅助线组件。
-    if (!guides.value.length) return [];
-    const { x, y, zoom } = flow.viewport.value;
-    return guides.value.flatMap(({ axis, guide }) => {
-      const [x1, x2, y1, y2] = axis === "x" ? [...guide.along, ...guide.across] : [...guide.across, ...guide.along];
-      const line = { x1: x1 * zoom + x, y1: y1 * zoom + y, x2: x2 * zoom + x, y2: y2 * zoom + y, class: guide.spacing ? "spacingGuide" : undefined };
-      if (!guide.spacing) return [line];
-      // 间距标记是两端带短线的实线，与虚线对齐线区分。
-      const tick = (px: number, py: number) => axis === "x"
-        ? { x1: px, y1: py - tickSize, x2: px, y2: py + tickSize, class: line.class }
-        : { x1: px - tickSize, y1: py, x2: px + tickSize, y2: py, class: line.class };
-      return [line, tick(line.x1, line.y1), tick(line.x2, line.y2)];
-    });
-  });
-  let origins: Rect[] = [];
-  let targets: Rect[] = [];
+  const paths = shallowRef<{ alignment: string; spacing: string }>({ alignment: "", spacing: "" });
+  const deltaOut = { dx: 0, dy: 0 };
+  const neighbors: Neighbors = { prev: undefined, prevPrev: undefined, next: undefined, nextNext: undefined };
+  const snapX: SnapResult = { found: false, offset: 0, anchor: -1 };
+  const snapY: SnapResult = { found: false, offset: 0, anchor: -1 };
+  const boxRect: Rect = { left: 0, right: 0, top: 0, bottom: 0, midX: 0, midY: 0 };
+  const originBox: Rect = { left: 0, right: 0, top: 0, bottom: 0, midX: 0, midY: 0 };
+  const origins: Rect[] = [];
+  const targets: Rect[] = [];
+  const visible: Rect[] = [];
+  // 最多 4 段间距标记，用固定槽位去重，避免每帧分配 Map。
+  const gapFrom: (Rect | undefined)[] = [undefined, undefined, undefined, undefined];
+  const gapTo: (Rect | undefined)[] = [undefined, undefined, undefined, undefined];
 
   // 拖动中的节点 computedPosition 要到渲染后才更新，按 position 与父节点位置换算。
-  function getRect(node: GraphNode): Rect {
+  function fillRect(node: GraphNode, out: Rect) {
     const parent = node.parentNode ? flow.findNode(node.parentNode) : undefined;
     const left = node.position.x + (parent?.computedPosition.x ?? 0);
     const top = node.position.y + (parent?.computedPosition.y ?? 0);
-    return { left, right: left + node.dimensions.width, top, bottom: top + node.dimensions.height };
+    const right = left + node.dimensions.width;
+    const bottom = top + node.dimensions.height;
+    out.left = left;
+    out.right = right;
+    out.top = top;
+    out.bottom = bottom;
+    out.midX = (left + right) / 2;
+    out.midY = (top + bottom) / 2;
   }
 
-  // ACT: 拖动期间其余节点不动，开始时取一次目标矩形，每次移动只按视口筛选，不再逐帧对全部节点做响应式读取；
-  // 拖动途中他人移动、尺寸变化或增删的节点要到下次拖动才参与吸附。
+  function createRect(node: GraphNode): Rect {
+    const rect: Rect = { left: 0, right: 0, top: 0, bottom: 0, midX: 0, midY: 0 };
+    fillRect(node, rect);
+    return rect;
+  }
+
+  function buildAxisGuides(
+    axis: Axis,
+    boxStart: number,
+    boxMid: number,
+    boxEnd: number,
+    crossStart: number,
+    crossEnd: number,
+    snap: SnapResult,
+    zoom: number,
+    viewX: number,
+    viewY: number,
+    out: { alignment: string; spacing: string },
+  ) {
+    if (!snap.found) return;
+    if (snap.anchor !== -1) {
+      const value = snap.anchor === 0 ? boxStart : snap.anchor === 1 ? boxMid : boxEnd;
+      let minCross = crossStart;
+      let maxCross = crossEnd;
+      for (let i = 0; i < visible.length; i++) {
+        const target = visible[i]!;
+        if (Math.abs(axisStart(target, axis) - value) <= tolerance
+          || Math.abs(axisMid(target, axis) - value) <= tolerance
+          || Math.abs(axisEnd(target, axis) - value) <= tolerance) {
+          const cs = crossStartOf(target, axis);
+          const ce = crossEndOf(target, axis);
+          if (cs < minCross) minCross = cs;
+          if (ce > maxCross) maxCross = ce;
+        }
+      }
+      out.alignment += appendLine(axis, value, value, minCross, maxCross, zoom, viewX, viewY, false);
+      return;
+    }
+    fillNeighbors(axis, boxStart, boxEnd, crossStart, crossEnd, visible, tolerance, neighbors);
+    const { prev, prevPrev, next, nextNext } = neighbors;
+    const gapBefore = prev ? boxStart - axisEnd(prev, axis) : 0;
+    const gapAfter = next ? axisStart(next, axis) - boxEnd : 0;
+    boxRect.left = axis === 0 ? boxStart : crossStart;
+    boxRect.right = axis === 0 ? boxEnd : crossEnd;
+    boxRect.top = axis === 0 ? crossStart : boxStart;
+    boxRect.bottom = axis === 0 ? crossEnd : boxEnd;
+    boxRect.midX = (boxRect.left + boxRect.right) / 2;
+    boxRect.midY = (boxRect.top + boxRect.bottom) / 2;
+    let gapCount = 0;
+    function pushGap(from: Rect, to: Rect) {
+      for (let i = 0; i < gapCount; i++) {
+        if (gapFrom[i] === from) { gapTo[i] = to; return; }
+      }
+      gapFrom[gapCount] = from;
+      gapTo[gapCount] = to;
+      gapCount++;
+    }
+    if (prev && next && gapBefore > tolerance && Math.abs(gapBefore - gapAfter) <= tolerance) {
+      pushGap(prev, boxRect);
+      pushGap(boxRect, next);
+    }
+    if (prev && prevPrev && gapBefore > tolerance && Math.abs(gapBefore - (axisStart(prev, axis) - axisEnd(prevPrev, axis))) <= tolerance) {
+      pushGap(prevPrev, prev);
+      pushGap(prev, boxRect);
+    }
+    if (next && nextNext && gapAfter > tolerance && Math.abs(gapAfter - (axisStart(nextNext, axis) - axisEnd(next, axis))) <= tolerance) {
+      pushGap(boxRect, next);
+      pushGap(next, nextNext);
+    }
+    for (let i = 0; i < gapCount; i++) {
+      const from = gapFrom[i]!;
+      const to = gapTo[i]!;
+      const cs = Math.max(crossStartOf(from, axis), crossStartOf(to, axis));
+      const ce = Math.min(crossEndOf(from, axis), crossEndOf(to, axis));
+      const cross = (cs + ce) / 2;
+      out.spacing += appendLine(axis, axisEnd(from, axis), axisStart(to, axis), cross, cross, zoom, viewX, viewY, true);
+      gapFrom[i] = undefined;
+      gapTo[i] = undefined;
+    }
+  }
+
+  const guideAcc = { alignment: "", spacing: "" };
+
+  function computeSnap(left: number, right: number, top: number, bottom: number, copying: boolean) {
+    const { x, y, zoom } = flow.viewport.value;
+    const { width, height } = flow.dimensions.value;
+    const viewLeft = -x / zoom;
+    const viewTop = -y / zoom;
+    const viewRight = (width - x) / zoom;
+    const viewBottom = (height - y) / zoom;
+    // ACT: 每次移动线性扫描缓存的矩形，复用 visible 缓冲避免每帧分配；节点上千时再按坐标建索引。
+    visible.length = 0;
+    for (let i = 0; i < targets.length; i++) {
+      const rect = targets[i]!;
+      if (rect.right > viewLeft && rect.left < viewRight && rect.bottom > viewTop && rect.top < viewBottom) visible.push(rect);
+    }
+    if (copying) {
+      for (let i = 0; i < origins.length; i++) {
+        const rect = origins[i]!;
+        if (rect.right > viewLeft && rect.left < viewRight && rect.bottom > viewTop && rect.top < viewBottom) visible.push(rect);
+      }
+    }
+    const distance = snapDistance / zoom;
+    findAxisSnap(0, left, (left + right) / 2, right, top, bottom, visible, distance, neighbors, snapX);
+    findAxisSnap(1, top, (top + bottom) / 2, bottom, left, right, visible, distance, neighbors, snapY);
+    const dx = snapX.found ? snapX.offset : 0;
+    const dy = snapY.found ? snapY.offset : 0;
+    deltaOut.dx = dx;
+    deltaOut.dy = dy;
+    const movedLeft = left + dx;
+    const movedRight = right + dx;
+    const movedTop = top + dy;
+    const movedBottom = bottom + dy;
+    guideAcc.alignment = "";
+    guideAcc.spacing = "";
+    buildAxisGuides(0, movedLeft, (movedLeft + movedRight) / 2, movedRight, movedTop, movedBottom, snapX, zoom, x, y, guideAcc);
+    buildAxisGuides(1, movedTop, (movedTop + movedBottom) / 2, movedBottom, movedLeft, movedRight, snapY, zoom, x, y, guideAcc);
+    if (guideAcc.alignment !== paths.value.alignment || guideAcc.spacing !== paths.value.spacing) {
+      paths.value = { alignment: guideAcc.alignment, spacing: guideAcc.spacing };
+    }
+    return deltaOut;
+  }
+
+  // ACT: 拖动期间其余节点不动，开始时取一次目标矩形与选区起点包围盒，每帧只按视口筛选并零分配计算吸附。
   function start(dragged: GraphNode[]) {
     const nodes = flow.getNodes.value;
     // 拖动的节点连同子节点一起排除；拖动复制的副本在此之后才加入，不会成为目标。
     const moving = new Set(getSelectionTree([...dragged, ...nodes.filter(node => node.dragging)], nodes));
-    targets = nodes.filter(node => !moving.has(node) && !node.hidden && node.dimensions.width && node.dimensions.height).map(getRect);
-    origins = dragged.map(getRect);
-    guides.value = [];
+    targets.length = 0;
+    origins.length = 0;
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i]!;
+      if (!moving.has(node) && !node.hidden && node.dimensions.width && node.dimensions.height) targets.push(createRect(node));
+    }
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+    for (let i = 0; i < dragged.length; i++) {
+      const rect = createRect(dragged[i]!);
+      origins.push(rect);
+      if (rect.left < left) left = rect.left;
+      if (rect.right > right) right = rect.right;
+      if (rect.top < top) top = rect.top;
+      if (rect.bottom > bottom) bottom = rect.bottom;
+    }
+    originBox.left = left;
+    originBox.right = right;
+    originBox.top = top;
+    originBox.bottom = bottom;
+    originBox.midX = (left + right) / 2;
+    originBox.midY = (top + bottom) / 2;
+    if (paths.value.alignment || paths.value.spacing) paths.value = { alignment: "", spacing: "" };
   }
 
-  // 拖动复制时原节点留在起点，作为副本的对齐目标。
+  // 旁路拖拽路径：直接按起点包围盒 + 位移量计算吸附偏移，不读取或修改响应式 node.position。
+  function snapDelta(deltaX: number, deltaY: number, copying: boolean) {
+    if (!origins.length) {
+      deltaOut.dx = 0;
+      deltaOut.dy = 0;
+      return deltaOut;
+    }
+    return computeSnap(originBox.left + deltaX, originBox.right + deltaX, originBox.top + deltaY, originBox.bottom + deltaY, copying);
+  }
+
+  // 同步回退路径（拖动复制 / expandParent）：就地计算包围盒并写入吸附后的 node.position。
   function snap(dragged: GraphNode[], copying: boolean) {
     if (!dragged.length) return;
-    const { x, y, zoom } = flow.viewport.value;
-    const { width, height } = flow.dimensions.value;
-    const view = { left: -x / zoom, top: -y / zoom, right: (width - x) / zoom, bottom: (height - y) / zoom };
-    // ACT: 每次移动线性扫描缓存的矩形，O(节点数 × 9)；节点上千时再按坐标建索引。
-    const visible = (copying ? targets.concat(origins) : targets)
-      .filter(rect => rect.right > view.left && rect.left < view.right && rect.bottom > view.top && rect.top < view.bottom);
-    const rects = dragged.map(getRect);
-    const box = {
-      left: Math.min(...rects.map(rect => rect.left)),
-      right: Math.max(...rects.map(rect => rect.right)),
-      top: Math.min(...rects.map(rect => rect.top)),
-      bottom: Math.max(...rects.map(rect => rect.bottom)),
-    };
-    const targetsX = visible.map(rect => project(rect, "x"));
-    const targetsY = visible.map(rect => project(rect, "y"));
-    const snapX = findSnap(project(box, "x"), targetsX, snapDistance / zoom);
-    const snapY = findSnap(project(box, "y"), targetsY, snapDistance / zoom);
-    const dx = snapX?.offset ?? 0;
-    const dy = snapY?.offset ?? 0;
-    if (dx || dy) for (const node of dragged) node.position = { x: node.position.x + dx, y: node.position.y + dy };
-    const moved = { left: box.left + dx, right: box.right + dx, top: box.top + dy, bottom: box.bottom + dy };
-    const next = [
-      ...getGuides(project(moved, "x"), targetsX, snapX).map(guide => ({ axis: "x" as const, guide })),
-      ...getGuides(project(moved, "y"), targetsY, snapY).map(guide => ({ axis: "y" as const, guide })),
-    ];
-    if (next.length || guides.value.length) guides.value = next;
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+    for (let i = 0; i < dragged.length; i++) {
+      fillRect(dragged[i]!, boxRect);
+      if (boxRect.left < left) left = boxRect.left;
+      if (boxRect.right > right) right = boxRect.right;
+      if (boxRect.top < top) top = boxRect.top;
+      if (boxRect.bottom > bottom) bottom = boxRect.bottom;
+    }
+    const offset = computeSnap(left, right, top, bottom, copying);
+    if (offset.dx || offset.dy) {
+      for (let i = 0; i < dragged.length; i++) {
+        const node = dragged[i]!;
+        node.position = { x: node.position.x + offset.dx, y: node.position.y + offset.dy };
+      }
+    }
   }
 
   function stop() {
-    origins = [];
-    targets = [];
-    guides.value = [];
+    origins.length = 0;
+    targets.length = 0;
+    visible.length = 0;
+    if (paths.value.alignment || paths.value.spacing) paths.value = { alignment: "", spacing: "" };
   }
 
-  return { lines, start, snap, stop };
+  return { paths, start, snapDelta, snap, stop };
 }

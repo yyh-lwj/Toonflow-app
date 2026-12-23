@@ -1,14 +1,14 @@
 <template>
-  <div ref="root" class="videoPlayer" :class="{ editingFrame: !!$slots.frameOverlay }" :style="$slots.frameOverlay ? { '--frameAspect': frameAspect } : undefined" :aria-busy="preparingPreview" @pointerenter="hovered = $event.buttons === 0" @pointerleave="hovered = false" @fullscreenchange="readFullscreen">
+  <div ref="root" class="videoPlayer" :class="{ editingFrame: hasFrameOverlay, playerActive: active && !readOnly, placeholderCover: !wanted && (!coverSrc || !coverAspect) }" :style="hasFrameOverlay ? { '--frameAspect': frameAspect } : undefined" :aria-busy="preparingPreview" @fullscreenchange="readFullscreen">
     <video
       v-if="wanted"
       ref="video"
       class="videoPreview"
-      :class="{ posterHidden: posterSrc || isDragging, draggingHidden: isDragging }"
+      :class="{ posterHidden: coverSrc }"
       :src="playbackSrc"
       :poster="poster"
       playsinline
-      :preload="preloadMode"
+      preload="auto"
       draggable="false"
       :aria-label="label"
       @loadedmetadata="readMetadata"
@@ -17,12 +17,24 @@
       @timeupdate="readPlaybackTime"
       @seeking="constrainSeek"
       @play="beginPlayback"
-      @pause="playing = false"
-      @ended="playing = false"
+      @pause="handlePause"
+      @ended="handleEnded"
       @volumechange="readVolume"
       @error="mediaError" />
-    <div v-if="posterSrc || (isDragging && dragCoverSrc)" class="posterImage" aria-hidden="true" :style="{ backgroundImage: `url('${dragCoverSrc}')` }" />
-    <div v-if="$slots.frameOverlay && ready && video" class="overlayViewport"><slot name="frameOverlay" :video="video" /></div>
+    <div v-if="coverSrc" class="posterImage" :class="{ coverOverlay: wanted }" :style="coverStyle" aria-hidden="true" />
+    <button
+      v-if="!readOnly && !active && src && !isDragging"
+      type="button"
+      class="playOverlayButton nodrag nopan"
+      aria-label="播放视频"
+      title="播放"
+      @pointerdown.stop
+      @mousedown.stop
+      @dblclick.stop
+      @click.stop="activate(true)">
+      <icon-player-play :size="20" aria-hidden="true" />
+    </button>
+    <div v-if="hasFrameOverlay && ready && video" class="overlayViewport"><slot name="frameOverlay" :video="video" /></div>
     <div v-if="preparingPreview || previewError" class="previewStatus" role="status">
       {{ preparingPreview ? "正在生成兼容预览…" : previewError }}
     </div>
@@ -33,7 +45,7 @@
       <el-slider class="progressSlider" :persistent="false" :modelValue="currentTime" :min="playRange?.start ?? 0" :max="playRange?.end ?? (duration || 1)" :step="0.01" :disabled="!ready || !duration" :formatTooltip="value => `${formatTime(value)} / ${formatTime(duration)}`" :formatValueText="formatTime" aria-label="视频播放进度" @input="seek" />
       <span class="durationLabel">{{ formatTime(duration) }}</span>
       <div class="volumeControl">
-        <el-popover trigger="hover" placement="top" :persistent="false" :width="40" :teleported="!$slots.frameOverlay" :popperStyle="{ minWidth: '40px', padding: '8px 0', borderRadius: 'var(--el-border-radius-base)' }" :showArrow="false" :showAfter="80" :hideAfter="150" :disabled="!ready" @beforeEnter="volumeVisible = true" @afterLeave="volumeVisible = false">
+        <el-popover trigger="hover" placement="top" :persistent="false" :width="40" :teleported="!hasFrameOverlay" :popperStyle="{ minWidth: '40px', padding: '8px 0', borderRadius: 'var(--el-border-radius-base)' }" :showArrow="false" :showAfter="80" :hideAfter="150" :disabled="!ready">
           <template #reference>
             <el-button class="playerButton volumeButton" text circle :icon="muted || !volume ? IconVolumeOff : IconVolume" :disabled="!ready" :aria-pressed="muted || !volume" :aria-label="muted || !volume ? '取消静音' : '静音视频'" title="音量 · 点击切换静音" @click="toggleMute" />
           </template>
@@ -53,7 +65,7 @@
           </el-dropdown-menu>
         </template>
       </el-dropdown>
-      <el-button v-if="hostPlayer && !$slots.frameOverlay" class="playerButton fullscreenButton" text circle :icon="IconMaximize" :disabled="!ready" aria-label="全屏视频" title="全屏" @click="enterFullscreen" />
+      <el-button v-if="hostPlayer && !hasFrameOverlay" class="playerButton fullscreenButton" text circle :icon="IconMaximize" :disabled="!ready" aria-label="全屏视频" title="全屏" @click="enterFullscreen" />
     </div>
     <div v-if="fullscreen && hostPlayer" class="fullscreenView nodrag nopan nowheel" @pointerdown.stop @mousedown.stop @dblclick.stop @keydown.stop @contextmenu.stop>
       <component :is="hostPlayer" ref="fullscreenPlayer" :src="playbackSrc" :label="label" :startTime="handoff.time" :autoplay="handoff.playing" />
@@ -62,21 +74,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, ref, useSlots, watch, watchEffect, type Component, type ComponentPublicInstance } from "vue";
+import { computed, inject, onBeforeUnmount, ref, useSlots, watch, type Component, type ComponentPublicInstance } from "vue";
 import { useNode, useVueFlow } from "@vue-flow/core";
 import { ElButton, ElDropdown, ElDropdownMenu, ElDropdownItem, ElMessage, ElPopover, ElSlider } from "element-plus";
 import { IconPlayerPlay, IconPlayerPause, IconVolume, IconVolumeOff, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward, IconMaximize } from "@tabler/icons-vue";
 import { useNodeFiles } from "@toonflow/nodes-scaffold/workspaceFiles";
 import type { NodeMediaValue } from "@toonflow/nodes-scaffold/values";
-import type { NodeDocumentContext } from "@toonflow/nodes-scaffold/nodeDocument";
 import { useMediaPreview } from "@toonflow/node-shared/mediaPreview";
-import { acquireMediaLoad, originalDemand, originalVideoCost, useMediaThumbnail, useNodeInViewport, useNodeVisible, useOriginalSlot } from "@toonflow/node-shared/mediaThumbnail";
-import { thumbnailPath, thumbnailSizes } from "@toonflow/node-shared/mediaTypes";
+import { originalDemand, originalVideoCost, useMediaThumbnail, useNodeInViewport, useNodeVisible, useOriginalSlot } from "@toonflow/node-shared/mediaThumbnail";
+import { thumbnailPath } from "@toonflow/node-shared/mediaTypes";
 import { capturePoster } from "../posterCapture";
 
-// file 是 src 对应的工作区文件，用于读写封面缩略图；不传时始终加载并显示视频本身。eager 表示调用方一直需要视频的元数据（或还不知道它的尺寸），不等到用时才加载。
-const { src, file, eager = false, label = "节点视频", readOnly = false, audioGain, hoverPlaying = false, playRange } = defineProps<{ src: string; file?: NodeMediaValue; eager?: boolean; label?: string; readOnly?: boolean; audioGain?: number; hoverPlaying?: boolean; playRange?: { start: number; end: number } }>();
+// file 是 src 对应的工作区文件，用于读取 512 档封面缩略图。eager/hoverPlaying 为兼容旧调用保留，画布模式下统一纯点播，不再因悬停、单选或缺失封面/尺寸挂载视频。
+const { src, file, label = "节点视频", readOnly = false, audioGain, playRange } = defineProps<{ src: string; file?: NodeMediaValue; eager?: boolean; label?: string; readOnly?: boolean; audioGain?: number; hoverPlaying?: boolean; playRange?: { start: number; end: number } }>();
 const emit = defineEmits<{ loadedmetadata: [event: Event]; ready: [ready: boolean] }>();
+const hasFrameOverlay = !!useSlots().frameOverlay;
 const root = ref<HTMLDivElement>();
 const video = ref<HTMLVideoElement>();
 // 全屏用宿主的全局播放器（倍速、设置等更完整的控件）：节点插件不能引用宿主组件，由宿主在应用入口提供；宿主没有提供时没有全屏。
@@ -89,6 +101,7 @@ const fullscreen = ref(false);
 const ready = ref(false);
 watch(ready, value => emit("ready", value), { immediate: true, flush: "sync" });
 const poster = ref("");
+const posterAspect = ref("");
 const playing = ref(false);
 const muted = ref(false);
 const volume = ref(100);
@@ -104,159 +117,339 @@ const node = readOnly ? undefined : useNode().node;
 const flow = readOnly ? undefined : useVueFlow();
 const files = readOnly ? undefined : useNodeFiles();
 const getCanvas = inject<(() => { id: string } | undefined) | undefined>("canvas", undefined);
+const registerDragListener = readOnly ? undefined : inject<((nodeId: string, listener: (dragging: boolean) => void) => () => void) | undefined>("registerCanvasDragListener", undefined);
 let captureController: AbortController | undefined;
-// 画布上的视频平时只显示与缩放相称的封面缩略图，视频本身到需要时才加载，用完就放掉、回到只显示封面，画面不参与绘制与合成；
-// 用户亲手播放、暂停、定位或全屏过的保留到换视频。指针悬停自动播放的不算：指针离开就放掉，下次悬停从头播放。
-const documentContext = readOnly ? undefined : inject<NodeDocumentContext | undefined>("nodeDocument", undefined);
+// 画布视频纯点播化：平时 0 个 <video>、0 个控件 DOM，仅显示封面 <img>；用户点播才挂载且全局单活（播新的停旧的并卸载）。
+const activeVideoKey = Symbol.for("toonflow.activeVideoPlayer");
+type ActiveVideoSlot = { stop(): void };
+const globalHost = globalThis as typeof globalThis & { [activeVideoKey]?: ActiveVideoSlot };
+const videoPosterSize = 512;
+const pauseRecycleDelay = 15_000;
+const posterRetryDelays = [1500, 3000, 6000, 12000, 20000, 30000];
+const posterQueueRetryDelays = [2000, 4000, 8000, 15000, 30000, 60000, 90000, 120000];
+const maxPosterPendingRetries = 36;
+const maxPosterFullRetries = 36;
+const posterCooldownMs = 15_000;
 const thumbnail = readOnly ? undefined : useMediaThumbnail(() => file);
 const visible = readOnly ? undefined : useNodeVisible();
 const inView = readOnly ? undefined : useNodeInViewport();
-const hovered = ref(false);
 const isDragging = ref(false);
-const volumeVisible = ref(false);
-const wanted = ref(false);
-// 这个视频还没有播放或定位过。
+const active = ref(false);
+const wanted = computed(() => readOnly || active.value);
 const untouched = ref(true);
-// 用户亲手播放、暂停、定位或全屏过这个视频。
-const kept = ref(false);
-const inDocument = computed(() => !!(node && documentContext?.targets.has(node.id)));
-// 用户正在用这个视频（指针在画面上、选中节点、全屏、挂到文档），或这个视频没有缩略图可用（只读预览、宿主不提供）：立即加载。
-// 音量面板和截帧菜单不在播放器元素里，指针移上去就算离开了画面：它们开着时同样算正在用。
-// 选中的节点离开视口附近就不算：全选后视口外的视频不占额度，留给眼前的节点。
-const attended = computed(() => !isDragging.value && (hoverPlaying || hovered.value || volumeVisible.value || captureMenuVisible.value));
-const selected = computed(() => !!node?.selected && !!inView?.value && (flow?.getSelectedNodes.value.length ?? 0) <= 1 && !isDragging.value);
-const interactive = computed(() => !thumbnail?.supported.value || attended.value || fullscreen.value || selected.value || inDocument.value);
-// 只是为了读尺寸、截封面（eager、在视口附近而还没有封面）：排队加载，见 acquireMediaLoad。
-// 封面不够清晰（放大到超过最大一档、同屏节点太多而少用了高档位）时不自动加载，指针移上去或选中后才显示视频本身。
-const background = computed(() => eager || (!!thumbnail?.missing.value && !!visible?.value));
-// 画布上的视频按页面共用的原文件额度加载（见 useOriginalSlot）：全屏、正在播放、挂到文档的总是加载；其次是指针所在、选中的；
-// 最后是只为读尺寸、截封面而加载的，没有缩略图可用的，和用户用过、保留着播放状态的。只读预览不在画布上，不占额度。
-const allowed = readOnly ? ref(true) : useOriginalSlot(() => fullscreen.value || playing.value || inDocument.value ? originalDemand.pinned
-  : attended.value ? originalDemand.attended : selected.value ? originalDemand.selected
-    : interactive.value || background.value || kept.value ? originalDemand.background : 0, () => originalVideoCost);
-let loadSlot: ReturnType<typeof acquireMediaLoad> | undefined;
-function settleLoad() {
-  loadSlot?.release();
-  loadSlot = undefined;
+let pendingAutoPlay = false;
+let pendingSeek: number | undefined;
+let resumeTime: number | undefined;
+let pauseRecycleTimer: ReturnType<typeof setTimeout> | undefined;
+const mySlot: ActiveVideoSlot = { stop: () => deactivate() };
+// 仅在画布视频激活时登记原文件额度，避免图片额度误判。
+if (!readOnly) useOriginalSlot(() => active.value || fullscreen.value || playing.value ? originalDemand.pinned : 0, () => originalVideoCost);
+
+function clearPauseRecycle() {
+  if (pauseRecycleTimer !== undefined) {
+    clearTimeout(pauseRecycleTimer);
+    pauseRecycleTimer = undefined;
+  }
 }
-watch([() => src, interactive, background, allowed], ([source, now, later, permitted], previous) => {
-  if (source !== previous?.[0]) {
-    wanted.value = false;
-    settleLoad();
+
+function rememberResumeTime() {
+  const source = video.value;
+  const time = source?.currentTime ?? currentTime.value;
+  if (source?.ended || (duration.value > 0 && time >= duration.value - 0.05)) {
+    resumeTime = playRange?.start ?? 0;
+    return;
   }
-  if (now && permitted) return void (wanted.value = true);
-  if (!later || !permitted) {
-    // 用完的视频放掉，回到只显示封面，播放状态一并复位（放掉的元素不会再发暂停事件）；用户亲手用过的保留，额度收回时也放掉。还在排队的也不再加载。
-    // 否则第一次打开有几百个视频的画布、或指针在一堆视频上划过、停留，每个视频都会留下一个解码器。
-    if (wanted.value && (!kept.value || !permitted)) {
-      wanted.value = false;
-      ready.value = false;
-      playing.value = false;
-      untouched.value = true;
-      kept.value = false;
-      currentTime.value = 0;
+  if (Number.isFinite(time) && time > 0) resumeTime = time;
+}
+
+function schedulePauseRecycle() {
+  if (readOnly || hasFrameOverlay || !active.value || playing.value || fullscreen.value || capturing.value || captureMenuVisible.value || preparingPreview.value) return;
+  clearPauseRecycle();
+  rememberResumeTime();
+  pauseRecycleTimer = setTimeout(() => {
+    pauseRecycleTimer = undefined;
+    if (!active.value || playing.value || fullscreen.value || capturing.value || captureMenuVisible.value || preparingPreview.value) return;
+    rememberResumeTime();
+    deactivate();
+  }, pauseRecycleDelay);
+}
+
+function activate(autoPlay = false) {
+  if (readOnly) {
+    if (autoPlay && video.value) void playVideo();
+    return;
+  }
+  if (!src || isDragging.value) return;
+  if (globalHost[activeVideoKey] && globalHost[activeVideoKey] !== mySlot) globalHost[activeVideoKey].stop();
+  globalHost[activeVideoKey] = mySlot;
+  clearPauseRecycle();
+  if (!active.value && pendingSeek === undefined && resumeTime !== undefined && resumeTime > 0) {
+    if (!playRange || (resumeTime >= playRange.start && resumeTime < playRange.end)) pendingSeek = resumeTime;
+    resumeTime = undefined;
+  }
+  pendingAutoPlay ||= autoPlay;
+  if (active.value) {
+    if (autoPlay && ready.value && video.value) {
+      pendingAutoPlay = false;
+      void playVideo();
     }
-    return settleLoad();
+    return;
   }
-  if (wanted.value || loadSlot) return;
-  const slot = loadSlot = acquireMediaLoad();
-  void slot.granted.then(() => {
-    if (loadSlot !== slot) return;
-    wanted.value = true;
-    if (ready.value) settleLoad();
-  });
-  // 不用同步监听：“是否在视口附近”和“有没有封面”先后更新时，要等两者都更新完再判断。
-}, { immediate: true });
-// 就绪后让出加载名额；还要截封面的等截完、写完再让出（见下面的 posterPending），同时在加载和截帧的视频不超过队列的上限。
-watch([ready, previewError], ([loaded, failed]) => { if (failed || (loaded && !posterPending())) settleLoad(); });
-onBeforeUnmount(settleLoad);
-// 视频元素从页面移除后，浏览器要到垃圾回收才停止它的加载和解码，迟到的事件还会让这里以为视频已经就绪：移除时立即卸载。
+  active.value = true;
+}
+
+function deactivate() {
+  if (globalHost[activeVideoKey] === mySlot) delete globalHost[activeVideoKey];
+  clearPauseRecycle();
+  pendingAutoPlay = false;
+  pendingSeek = undefined;
+  captureController?.abort();
+  const source = video.value;
+  if (source) source.pause();
+  active.value = false;
+  ready.value = false;
+  playing.value = false;
+  untouched.value = true;
+  metadataRead = false;
+  currentTime.value = 0;
+  duration.value = 0;
+  captureMenuVisible.value = false;
+}
+
+// 视频元素从页面移除后立即停止加载和解码，防止迟到事件误判就绪。
 watch(video, (_current, previous) => {
   if (!previous) return;
+  previous.pause();
   previous.removeAttribute("src");
   previous.load();
 });
-// Vue Flow 在单节点和框选拖动时都会更新节点外层 class；只观察这个节点，不让画布信号穿过插件组件树逐层重渲。
-watch(root, (element, _previous, onCleanup) => {
-  const nodeElement = element?.closest<HTMLElement>(".vue-flow__node");
-  const update = () => { isDragging.value = !!nodeElement?.classList.contains("dragging") || !!nodeElement?.hasAttribute("data-dragging-node"); };
-  if (!nodeElement) return;
-  update();
-  const observer = new MutationObserver(update);
-  observer.observe(nodeElement, { attributes: true, attributeFilter: ["class", "data-dragging-node"] });
-  onCleanup(() => observer.disconnect());
-}, { flush: "post" });
-let dragWasPlaying = false;
-watch(isDragging, (dragging, wasDragging) => {
-  if (dragging) {
-    hovered.value = false;
-    window.clearTimeout(hoverTimer);
-    const source = video.value;
-    dragWasPlaying = !!source && !source.paused;
-    source?.pause();
-  } else if (wasDragging) {
-    const resume = dragWasPlaying;
-    dragWasPlaying = false;
-    if (resume && video.value) void video.value.play().catch(() => {});
-  }
-});
-// 播放控件平时看不见，到指针第一次移到画面上、选中节点或全屏时才创建；只读预览和画面编辑里一直显示。
-const controlsWanted = ref(readOnly || !!useSlots().frameOverlay);
-watchEffect(() => { if (hovered.value || fullscreen.value || selected.value) controlsWanted.value = true; });
-// 视频就绪前用封面占位；就绪后，封面够清晰且没有播放、定位过时仍显示封面。
-const posterSrc = computed(() => !ready.value || (thumbnail?.active.value && !thumbnail.coarse.value && untouched.value && !hoverPlaying && !fullscreen.value) ? thumbnail?.image.value?.src ?? "" : "");
-const dragCoverSrc = computed(() => posterSrc.value || thumbnail?.image.value?.src || poster.value);
 
-// 视频还没有封面缩略图或封面已过期时，把首帧写到视频所在目录作为最大的一档，其余档位由服务端从它缩小。
-// 文件名按约定以 .webp 结尾，内容在不支持 WebP 编码的内核上是 JPEG；浏览器与服务端都按内容识别格式。
-let savedPoster = "";
-// 就绪的视频是否还要截封面。
-function posterPending() {
-  return !!files && !!thumbnail?.missing.value && untouched.value && savedPoster !== file?.url;
+// 优先使用画布注入的零 MutationObserver 拖拽回调；独立环境退回 Vue Flow 事件，不创建节点级 MutationObserver。
+if (!readOnly && node) {
+  if (registerDragListener) {
+    const unregister = registerDragListener(node.id, dragging => {
+      isDragging.value = dragging;
+      if (dragging && active.value) deactivate();
+    });
+    onBeforeUnmount(unregister);
+  } else if (flow) {
+    const stopStart = flow.onNodeDragStart(({ nodes }) => {
+      if (!nodes.some(item => item.id === node.id)) return;
+      isDragging.value = true;
+      if (active.value) deactivate();
+    });
+    const stopEnd = flow.onNodeDragStop(({ nodes }) => {
+      if (nodes.some(item => item.id === node.id)) isDragging.value = false;
+    });
+    onBeforeUnmount(() => { stopStart.off(); stopEnd.off(); });
+  }
 }
-// 无缩略图或仍需截首帧时保持 auto 确保触发 loadeddata；仅作后台元数据读取或拖拽时降为 metadata。
-const preloadMode = computed(() => !thumbnail?.supported.value || posterPending() || (!isDragging.value && (attended.value || selected.value || fullscreen.value || playing.value || inDocument.value)) ? "auto" : "metadata");
+if (!readOnly && !hasFrameOverlay && (visible || inView)) {
+  watch([() => visible?.value ?? true, () => inView?.value ?? true], ([near, onScreen]) => {
+    if ((!near || !onScreen) && active.value && !fullscreen.value) {
+      rememberResumeTime();
+      deactivate();
+    }
+  });
+}
+watch([captureMenuVisible, capturing, preparingPreview], ([menuOpen, busy, transcoding]) => {
+  if (menuOpen || busy || transcoding) clearPauseRecycle();
+  else if (active.value && !playing.value && ready.value) schedulePauseRecycle();
+});
+onBeforeUnmount(deactivate);
+// 控件 DOM 不锁存：停止/卸载后立即回收。
+const controlsWanted = computed(() => readOnly || hasFrameOverlay || fullscreen.value || active.value);
+// 视频就绪前或封面足够清晰且尚未播放定位时显示封面（用背景图避免触发外层 mediaNodePreview 尺寸监听）。
+const coverSrc = computed(() => {
+  if (!wanted.value || !ready.value || (thumbnail?.active.value && !thumbnail.coarse.value && untouched.value && !fullscreen.value)) {
+    return thumbnail?.image.value?.src || poster.value || "";
+  }
+  return "";
+});
+const coverAspect = computed(() => {
+  const thumb = thumbnail?.image.value;
+  if (thumb?.naturalWidth && thumb?.naturalHeight) return `${thumb.naturalWidth} / ${thumb.naturalHeight}`;
+  return posterAspect.value;
+});
+const coverStyle = computed(() => ({
+  backgroundImage: `url(${JSON.stringify(coverSrc.value)})`,
+  ...(!wanted.value && coverAspect.value ? { aspectRatio: coverAspect.value } : {}),
+}));
+
+// 后台补齐历史封面后前端有限退避重试：pending/full 独立使用长队列退避（约 1 小时上限），普通失败 6 次停，永久失败或不可用立即停止，离屏或卸载取消。
+if (!readOnly && thumbnail && files) {
+  let retryPath = "";
+  let retryCount = 0;
+  let pendingRetryCount = 0;
+  let fullRetryCount = 0;
+  let retryExhausted = false;
+  let retryPermanent = false;
+  let lastAttemptAt = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let retryController: AbortController | undefined;
+
+  const stopPosterRetry = () => {
+    if (retryTimer !== undefined) {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+    }
+    retryController?.abort();
+    retryController = undefined;
+  };
+  const resetPosterRetry = (path: string) => {
+    stopPosterRetry();
+    retryPath = path;
+    retryCount = 0;
+    pendingRetryCount = 0;
+    fullRetryCount = 0;
+    retryExhausted = false;
+    retryPermanent = false;
+    lastAttemptAt = 0;
+  };
+
+  watch([() => thumbnail.missing.value, () => thumbnail.image.value, () => visible?.value ?? true, () => file?.url, active], ([missing, image, shown, path, isActive], previous, onCleanup) => {
+    onCleanup(stopPosterRetry);
+    if (!path || path !== retryPath) resetPosterRetry(path ?? "");
+    if (image) {
+      resetPosterRetry(path ?? "");
+      return;
+    }
+    if (!missing || !shown || !path || isActive || retryPermanent) return;
+    const reentered = !!previous && !previous[2] && shown;
+    if (retryExhausted) {
+      if (!reentered || Date.now() - lastAttemptAt < posterCooldownMs) return;
+      retryExhausted = false;
+      retryCount = 0;
+      pendingRetryCount = 0;
+      fullRetryCount = 0;
+    }
+    let address = "";
+    try { address = files.getWorkspaceFiles().thumbnailUrl?.(path, videoPosterSize) ?? ""; } catch { return; }
+    if (!address) return;
+    const schedule = () => {
+      if (retryExhausted || retryPermanent || retryTimer !== undefined) return;
+      const queueAttempts = pendingRetryCount + fullRetryCount;
+      const delay = queueAttempts > 0
+        ? posterQueueRetryDelays[Math.min(queueAttempts - 1, posterQueueRetryDelays.length - 1)]!
+        : posterRetryDelays[Math.min(retryCount, posterRetryDelays.length - 1)]!;
+      retryTimer = setTimeout(async () => {
+        retryTimer = undefined;
+        if (file?.url !== path || !thumbnail.missing.value || thumbnail.image.value || active.value || !(visible?.value ?? true)) return;
+        lastAttemptAt = Date.now();
+        const controller = retryController = new AbortController();
+        try {
+          const response = await fetch(address, { credentials: "same-origin", signal: controller.signal });
+          if (controller.signal.aborted || file?.url !== path) return;
+          if (response.ok) {
+            await response.body?.cancel().catch(() => {});
+            resetPosterRetry(path);
+            thumbnail.reload();
+            return;
+          }
+          if (response.status === 404) {
+            const status = response.headers.get("X-Toonflow-Thumbnail-Status");
+            if (status === "failed" || status === "unavailable" || status === "none") {
+              retryPermanent = true;
+              return;
+            }
+            if (status === "pending") {
+              pendingRetryCount++;
+              if (pendingRetryCount >= maxPosterPendingRetries) { retryExhausted = true; return; }
+              schedule();
+              return;
+            }
+            if (status === "full") {
+              fullRetryCount++;
+              if (fullRetryCount >= maxPosterFullRetries) { retryExhausted = true; return; }
+              schedule();
+              return;
+            }
+          }
+          retryCount++;
+          if (retryCount >= posterRetryDelays.length) { retryExhausted = true; return; }
+          schedule();
+        } catch {
+          if (controller.signal.aborted) return;
+          retryCount++;
+          if (retryCount >= posterRetryDelays.length) { retryExhausted = true; return; }
+          schedule();
+        } finally {
+          if (retryController === controller) retryController = undefined;
+        }
+      }, delay);
+    };
+    schedule();
+  }, { immediate: true });
+  onBeforeUnmount(stopPosterRetry);
+}
+
+// 仅在用户主动点播且视频就绪后，若仍缺封面则顺便补写 512 档封面；绝不因缺封面 eager 加载视频。
+let savedPoster = "";
+function posterPending() {
+  return !!files && active.value && !!thumbnail?.missing.value && untouched.value && savedPoster !== file?.url;
+}
 if (thumbnail && files) watch([thumbnail.missing, ready], async ([, loaded]) => {
   const source = video.value;
   const path = file?.url;
   if (!loaded || !source || !path || !posterPending()) return;
   savedPoster = path;
-  const slot = loadSlot;
   try {
-    const size = thumbnailSizes.at(-1)!;
-    const scale = Math.min(1, size / Math.max(source.videoWidth, source.videoHeight));
+    const scale = Math.min(1, videoPosterSize / Math.max(source.videoWidth, source.videoHeight));
     const blob = await capturePoster(source, Math.max(1, Math.round(source.videoWidth * scale)), Math.max(1, Math.round(source.videoHeight * scale)));
     if (!blob || file?.url !== path) return;
-    await files.getWorkspaceFiles().write(thumbnailPath(path, size), blob);
+    await files.getWorkspaceFiles().write(thumbnailPath(path, videoPosterSize), blob);
     thumbnail.reload();
   } catch (error) {
-    // 封面只用于画布缩小时的显示；保存失败（只读、空间已满）时继续显示视频本身。
+    // 封面只用于画布缩小时的显示；保存失败（只读、空间已满）时继续正常播放。
     console.warn("视频封面保存失败", error);
-  } finally {
-    if (slot && loadSlot === slot) settleLoad();
   }
 });
 
 watch(() => getCanvas?.()?.id, () => captureController?.abort(), { flush: "sync" });
 watch(() => readOnly, value => { if (value) captureController?.abort(); }, { flush: "sync" });
+watch(() => src, () => {
+  if (!readOnly && active.value) deactivate();
+  resumeTime = undefined;
+  savedPoster = "";
+  poster.value = "";
+  posterAspect.value = "";
+  captureController?.abort();
+  metadataRead = false;
+  ready.value = false;
+  playing.value = false;
+  untouched.value = true;
+  currentTime.value = 0;
+  duration.value = 0;
+}, { flush: "sync" });
+// 兼容预览 Blob 切换不卸载当前点播播放器，保留 pendingAutoPlay、pendingSeek 与封面状态。
 watch(playbackSrc, () => {
   captureController?.abort();
   metadataRead = false;
   ready.value = false;
-  poster.value = "";
   playing.value = false;
-  untouched.value = true;
-  kept.value = false;
   currentTime.value = 0;
   duration.value = 0;
 }, { flush: "sync" });
+watch(ready, loaded => {
+  if (!loaded) return;
+  if (pendingSeek !== undefined) {
+    const target = pendingSeek;
+    pendingSeek = undefined;
+    seek(target);
+  }
+  if (pendingAutoPlay) {
+    pendingAutoPlay = false;
+    void playVideo();
+  } else if (!playing.value) {
+    schedulePauseRecycle();
+  }
+});
 onBeforeUnmount(() => captureController?.abort());
 
 // 全屏的是播放器自己的容器，里面换成宿主播放器接着当前位置播放；这里的视频先暂停，退出时把看到的位置带回来。
 // 容器真正进入全屏后才换：有的环境里全屏请求既不成功也不报错，提前换会让宿主播放器留在节点的小框里退不出去。
 async function enterFullscreen() {
-  if (!hostPlayer || !root.value || !video.value || !ready.value) return;
-  kept.value = true;
+  if (!hostPlayer || !root.value || !playbackSrc.value) return;
   try {
     await root.value.requestFullscreen();
   } catch {
@@ -265,23 +458,24 @@ async function enterFullscreen() {
 }
 
 function readFullscreen() {
-  const active = !!root.value?.matches(":fullscreen");
-  if (active === fullscreen.value) return;
+  const activeState = !!root.value?.matches(":fullscreen");
+  if (activeState === fullscreen.value) return;
   const source = video.value;
-  if (active) {
-    handoff.time = source?.currentTime ?? 0;
+  if (activeState) {
+    handoff.time = source?.currentTime ?? currentTime.value;
     handoff.playing = !!source && !source.paused;
     source?.pause();
   }
-  const time = active ? 0 : fullscreenPlayer.value?.getCurrentTime?.();
-  fullscreen.value = active;
-  if (time) seek(time);
+  const time = activeState ? 0 : fullscreenPlayer.value?.getCurrentTime?.();
+  fullscreen.value = activeState;
+  if (time && video.value) seek(time);
+  else if (time) currentTime.value = time;
 }
 // 宿主播放器的快捷键（空格、方向键）在它自己获得焦点后才生效。
 watch(fullscreenPlayer, player => (player?.$el as HTMLElement | undefined)?.focus({ preventScroll: true }));
 
 // getCurrentTime 直接读取视频元素，供外部逐帧跟随进度；currentTime 只在 timeupdate 时更新，间隔较粗。
-defineExpose({ enterFullscreen, ready, capturing, captureFrame, seek, playVideo, playing, pause: () => video.value?.pause(), previewSrc: playbackSrc, getCurrentTime: () => video.value?.currentTime ?? currentTime.value });
+defineExpose({ enterFullscreen, ready, capturing, captureFrame, seek, playVideo, playing, pause: () => video.value?.pause(), stop: deactivate, previewSrc: playbackSrc, getCurrentTime: () => video.value?.currentTime ?? currentTime.value });
 
 function constrainSeek() {
   const source = video.value;
@@ -290,9 +484,24 @@ function constrainSeek() {
 }
 
 function beginPlayback() {
+  clearPauseRecycle();
   playing.value = true;
   untouched.value = false;
   if (playRange && video.value && (video.value.currentTime < playRange.start || video.value.currentTime >= playRange.end)) seek(playRange.start);
+}
+
+function handlePause() {
+  playing.value = false;
+  rememberResumeTime();
+  schedulePauseRecycle();
+}
+
+function handleEnded() {
+  playing.value = false;
+  if (!readOnly && !hasFrameOverlay && !fullscreen.value) {
+    resumeTime = playRange?.start ?? 0;
+    deactivate();
+  }
 }
 
 function readPlaybackTime() {
@@ -300,6 +509,11 @@ function readPlaybackTime() {
   if (!source) return;
   if (playRange && !source.paused && source.currentTime >= playRange.end) {
     source.pause();
+    if (!readOnly && !hasFrameOverlay && !fullscreen.value) {
+      resumeTime = playRange.start;
+      deactivate();
+      return;
+    }
     seek(playRange.end);
   }
   currentTime.value = source.currentTime;
@@ -317,9 +531,13 @@ function formatTime(value: number) {
 }
 
 function readMetadata(event: Event) {
+  const source = event.currentTarget as HTMLVideoElement;
+  if (source !== video.value || !playbackSrc.value) return;
+  const expected = new URL(playbackSrc.value, document.baseURI).href;
+  if (source.currentSrc && source.currentSrc !== expected && source.currentSrc !== playbackSrc.value) return;
   metadataRead = true;
-  if (video.value?.videoWidth && video.value.videoHeight) frameAspect.value = video.value.videoWidth / video.value.videoHeight;
-  const value = video.value?.duration ?? 0;
+  if (source.videoWidth && source.videoHeight) frameAspect.value = source.videoWidth / source.videoHeight;
+  const value = source.duration ?? 0;
   duration.value = Number.isFinite(value) ? value : 0;
   emit("loadedmetadata", event);
 }
@@ -340,71 +558,84 @@ function readPreview(event: Event) {
   if (poster.value || thumbnail?.supported.value) return;
   try {
     const canvas = document.createElement("canvas");
-    // ACT: 复用已解码帧，封面最长边限制为 640px；更高清画面由视频播放提供。
-    const scale = Math.min(1, 640 / Math.max(source.videoWidth, source.videoHeight));
+    // ACT: 复用已解码帧，封面最长边限制为 512px；更高清画面由视频播放提供。
+    const scale = Math.min(1, videoPosterSize / Math.max(source.videoWidth, source.videoHeight));
     canvas.width = Math.max(1, Math.round(source.videoWidth * scale));
     canvas.height = Math.max(1, Math.round(source.videoHeight * scale));
     const context = canvas.getContext("2d");
     if (!context) return;
     context.drawImage(source, 0, 0, canvas.width, canvas.height);
     poster.value = canvas.toDataURL("image/jpeg", 0.8);
+    posterAspect.value = `${source.videoWidth} / ${source.videoHeight}`;
   } catch (error) {
     console.warn("视频封面生成失败", error);
   }
 }
 
 function mediaError(event: Event) {
-  if (video.value?.currentSrc !== playbackSrc.value) return;
+  if (!playbackSrc.value || !video.value) return;
+  const expected = new URL(playbackSrc.value, document.baseURI).href;
+  if (video.value.currentSrc !== expected && video.value.currentSrc !== playbackSrc.value) return;
+  const wasPlaying = playing.value;
+  const resumePos = currentTime.value;
   ready.value = false;
   playing.value = false;
-  if ([3, 4].includes(video.value?.error?.code ?? 0)) handleError(event);
-  else previewError.value = "无法预览该视频";
+  if ([3, 4].includes(video.value?.error?.code ?? 0)) {
+    handleError(event);
+    if (preparingPreview.value) {
+      if (wasPlaying) pendingAutoPlay = true;
+      if (resumePos > 0 && pendingSeek === undefined) pendingSeek = resumePos;
+    }
+  } else previewError.value = "无法预览该视频";
 }
 
-let hoverTimer: number | undefined;
-watch([() => hoverPlaying, ready, isDragging], ([hover, loaded, dragging], [wasHovered], onCleanup) => {
-  if (fullscreen.value || dragging) return;
-  if (hover && loaded) {
-    hoverTimer = window.setTimeout(() => {
-      if (!fullscreen.value) void playVideo(true);
-    }, 250);
-    onCleanup(() => window.clearTimeout(hoverTimer));
-  } else if (wasHovered) video.value?.pause();
-});
-
-async function playVideo(fromHover = false) {
+async function playVideo() {
+  if (!readOnly && !active.value) {
+    activate(true);
+    return;
+  }
   const source = video.value;
-  if (!source) return;
-  // 指针悬停自动开始的播放不算用户用过。
-  if (!fromHover) kept.value = true;
+  if (!source || !ready.value) {
+    pendingAutoPlay = true;
+    return;
+  }
+  clearPauseRecycle();
   try {
     await source.play();
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") return;
-    if (fromHover && error instanceof DOMException && error.name === "NotAllowedError" && !source.muted) {
-      if (hoverPlaying && ready.value && video.value === source) {
-        source.muted = true;
-        await playVideo(true);
-      }
-      return;
-    }
     ElMessage.error("视频播放失败");
   }
 }
 
 function togglePlayback() {
-  window.clearTimeout(hoverTimer);
-  kept.value = true;
+  if (!readOnly && !active.value) {
+    activate(true);
+    return;
+  }
   if (playing.value) video.value?.pause();
   else void playVideo();
 }
 
 function seek(value: number | number[]) {
-  if (!video.value || !Number.isFinite(value)) return;
+  const time = Number(value);
+  if (!Number.isFinite(time)) return;
+  if (!readOnly && !active.value) {
+    if (!src || isDragging.value) return;
+    pendingSeek = time;
+    activate(false);
+    return;
+  }
+  if (!video.value || !ready.value) {
+    pendingSeek = time;
+    return;
+  }
   untouched.value = false;
-  kept.value = true;
-  video.value.currentTime = Math.min(playRange?.end ?? duration.value, Math.max(playRange?.start ?? 0, Number(value)));
+  const maxTime = playRange?.end ?? (duration.value || Number.POSITIVE_INFINITY);
+  video.value.currentTime = Math.min(maxTime, Math.max(playRange?.start ?? 0, time));
   currentTime.value = video.value.currentTime;
+  resumeTime = video.value.currentTime;
+  if (!playing.value) schedulePauseRecycle();
 }
 
 function readVolume() {
@@ -535,10 +766,17 @@ async function captureFrame(command: "current" | "first" | "last") {
   height: var(--nodeMediaHeight, auto);
   min-width: 0;
   min-height: 0;
-  container-type: inline-size;
   border-radius: var(--el-border-radius-base);
   background: var(--el-fill-color-darker);
   cursor: grab;
+
+  &.playerActive,
+  &.editingFrame {
+    container-type: inline-size;
+  }
+  &.placeholderCover {
+    min-height: 144px;
+  }
 
   &:active { cursor: grabbing; }
   &:fullscreen {
@@ -580,14 +818,42 @@ async function captureFrame(command: "current" | "first" | "last") {
 
     // 仍占位并保持加载状态，只是不绘制。
     &.posterHidden { visibility: hidden; }
-    &.draggingHidden { visibility: hidden; }
   }
   .posterImage {
-    position: absolute;
-    inset: 0;
+    display: block;
+    width: 100%;
+    height: var(--nodeMediaHeight, auto);
+    max-height: var(--nodeMediaHeight, 240px);
     border-radius: var(--el-border-radius-base);
     background: center / contain no-repeat;
     pointer-events: none;
+
+    &.coverOverlay {
+      position: absolute;
+      inset: 0;
+      height: 100%;
+      max-height: none;
+    }
+  }
+  .playOverlayButton {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: rgb(0 0 0 / 55%);
+    color: #fff;
+    transform: translate(-50%, -50%);
+    cursor: pointer;
+
+    &:hover { background: rgb(0 0 0 / 72%); }
+    &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
   }
   .playerControls {
     position: absolute;
@@ -655,7 +921,7 @@ async function captureFrame(command: "current" | "first" | "last") {
     }
     @media (prefers-reduced-motion: reduce) { transition: none; }
   }
-  &:hover .playerControls, .playerControls:has(:focus-visible) {
+  &:hover .playerControls, .playerControls:focus-within {
     opacity: 1;
     pointer-events: auto;
   }
@@ -689,8 +955,6 @@ async function captureFrame(command: "current" | "first" | "last") {
     }
   }
 }
-// 定高模式下外框尺寸由节点决定，拖拽时隐藏 video 脱离布局与合成；未定高模式保留 visibility 占位避免塌缩。
-.nodeSkeleton.resized .videoPlayer .videoPreview.draggingHidden { display: none; }
 .volumePanel {
   display: flex;
   flex-direction: column;

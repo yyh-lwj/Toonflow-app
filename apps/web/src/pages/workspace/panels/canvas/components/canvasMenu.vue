@@ -947,6 +947,11 @@ defineExpose({ getCanvases, peekCanvases, initialized, addCanvas, switchCanvas, 
   }
 }
 
+:global(html[data-canvas-dragging] .balanceMenuPanel.vue-flow__panel .providerBalances .balanceItem) {
+  background: var(--el-bg-color-overlay) !important;
+  backdrop-filter: none !important;
+}
+
 @container canvasWorkspace (max-width: 1040px) {
   .balanceMenuPanel.vue-flow__panel {
     top: 50px;

@@ -25,7 +25,7 @@
     <template #topRightActions>
       <el-button :icon="IconPencil" :disabled="toolDialog?.busy || generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy || !previewUrl || gridSplit?.splitting" text title="标记" aria-label="标记" @click.stop="startEditor('mark')" />
     </template>
-    <mediaNodePreview :src="previewUrl || inpaintGuideUrl" class="imageContent nopan" @size="rememberSize">
+    <mediaNodePreview :src="previewUrl || inpaintGuideUrl" class="imageContent nopan">
       <imageEditor
         v-if="previewUrl"
         ref="editor"
@@ -35,9 +35,10 @@
         :disabled="generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy"
         alt="生成图片"
         :eager="sizeUnknown"
+        @size="rememberSize"
         @error="showNodeError('无法预览该图片', '图片预览失败')" />
       <div v-else-if="inpaintGuideUrl" class="inpaintGuide">
-        <img :src="inpaintGuideUrl" alt="局部重绘标注图" draggable="false" @error="showNodeError('无法读取重绘标注图', '重绘标注读取失败')" />
+        <img :src="inpaintGuideUrl" alt="局部重绘标注图" draggable="false" @load="readGuideSize" @error="showNodeError('无法读取重绘标注图', '重绘标注读取失败')" />
         <span>红色标注为重绘区域</span>
       </div>
       <div v-else class="imageEmpty" role="img" aria-label="暂无生成图片">
@@ -283,6 +284,13 @@ const imagePreviewUrl = computed(() => editor.value?.previewSrc || previewUrl.va
 // 节点记住正在显示的图片（生成结果，或还没有结果时的重绘标注图）的像素尺寸：打开画布时不读原图就按最终大小排版，标题显示分辨率。
 const displayFile = computed(() => outputFile.value ?? (data.value.inpaint?.guide ? { url: data.value.inpaint.guide, mimeType: "image/png" } : undefined));
 const { resolution, aspect: imageAspect, unknown: sizeUnknown, remember: rememberSize } = useMediaSize(displayFile);
+function readGuideSize(event: Event) {
+  const image = event.target;
+  if (!(image instanceof HTMLImageElement) || !inpaintGuideUrl.value) return;
+  const expected = new URL(inpaintGuideUrl.value, document.baseURI).href;
+  if (image.currentSrc !== expected && image.currentSrc !== inpaintGuideUrl.value) return;
+  if (image.naturalWidth && image.naturalHeight) rememberSize(image.naturalWidth, image.naturalHeight);
+}
 watch(imageAspect, async () => {
   await nextTick();
   updateNodeInternals();

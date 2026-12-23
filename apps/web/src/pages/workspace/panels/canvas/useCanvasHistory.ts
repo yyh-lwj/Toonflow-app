@@ -16,6 +16,7 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
   const edgeRuntimeFields = new Set(["data", "selected", "sourceNode", "targetNode", "sourceX", "sourceY", "targetX", "targetY", "events", "initialized"]);
   let revision = 0;
   let dragging = false;
+  let dirty = true;
   const remoteNodes = new Map<string, Node | null>();
   const remoteEdges = new Map<string, Edge | null>();
   const canUndo = computed(() => !!binding() && !applying.value && !grouping.value && cursor.value > 0);
@@ -49,6 +50,7 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
     for (const edge of edges) remoteEdges.set(edge.id, JSON.parse(JSON.stringify(edgeEntry(edge))));
     for (const id of removedNodes) remoteNodes.set(id, null);
     for (const id of removedEdges) remoteEdges.set(id, null);
+    if (nodes.length || edges.length || removedNodes.length || removedEdges.length) dirty = true;
   }
 
   function merge<T extends { id: string }>(items: T[], changes: Map<string, T | null>, update?: (item: T, next: T) => T, existingGroups?: Set<string>) {
@@ -112,10 +114,13 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
     remoteEdges.clear();
   }
 
-  function commit() {
+  function commit(force = false) {
     if (!binding() || applying.value || grouping.value) return;
+    // dirty 检查：无变化时跳过起拖、松手和菜单打开触发的全画布 JSON.stringify。
+    if (!force && !dirty && snapshots.value.length > 0 && !remoteNodes.size && !remoteEdges.size) return;
     applyRebase();
     const key = captureKey();
+    dirty = false;
     if (key === snapshots.value[cursor.value]?.key) return;
     // ACT: 最多保存 100 步画布结构；节点内部内容、生成结果和外部文件不属于撤销历史。
     snapshots.value = [...snapshots.value.slice(0, cursor.value + 1), capture(key)].slice(-101);
@@ -126,7 +131,11 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
     for (const id of edgeReferences.keys()) if (!edgeIds.has(id)) edgeReferences.delete(id);
   }
 
-  const record = debounce(commit, 0);
+  const debouncedCommit = debounce(() => commit(false), 0);
+  const record = Object.assign(() => {
+    dirty = true;
+    debouncedCommit();
+  }, { cancel: () => debouncedCommit.cancel() });
 
   function restoreFields(element: Node | Edge, snapshot: Node | Edge, runtimeFields: Set<string>) {
     // 值为 undefined 的字段序列化后本来就不在快照里（如 Vue Flow 给每个节点放的 parentNode），不删：删了会让所有节点重新渲染，Vue Flow 随后又会加回来。
@@ -191,31 +200,32 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
       if (currentRevision !== revision) return;
       snapshots.value[index] = capture();
       cursor.value = index;
+      dirty = false;
     } finally {
       if (currentRevision === revision) {
         record.cancel();
         applying.value = false;
-        commit();
+        commit(false);
       }
     }
   }
 
   async function undo() {
     record.cancel();
-    commit();
+    commit(true);
     if (canUndo.value) await restore(cursor.value - 1);
   }
 
   async function redo() {
     record.cancel();
-    commit();
+    commit(true);
     if (canRedo.value) await restore(cursor.value + 1);
   }
 
   async function batch(action: () => Promise<void>) {
     if (!binding() || applying.value) throw new Error("画布尚未就绪");
     record.cancel();
-    commit();
+    commit(true);
     const currentRevision = revision;
     grouping.value++;
     try {
@@ -225,7 +235,7 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
       if (currentRevision === revision) {
         grouping.value--;
         record.cancel();
-        commit();
+        commit(true);
       }
     }
   }
@@ -233,21 +243,22 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
   flow.onNodeDragStart(({ nodes }) => {
     if (!binding() || applying.value || dragging || !nodes.some(isPersistent)) return;
     record.cancel();
-    commit();
+    commit(false);
     dragging = true;
     grouping.value++;
   });
-  async function finishDrag() {
+  async function finishDrag(changed?: boolean) {
     if (!dragging) return;
     const currentRevision = revision;
+    if (changed === true) dirty = true;
     dragging = false;
     await nextTick();
     if (currentRevision !== revision) return;
     grouping.value--;
     record.cancel();
-    commit();
+    commit(false);
   }
-  flow.onNodeDragStop(finishDrag);
+  flow.onNodeDragStop(() => { void finishDrag(); });
 
   watch(binding, value => {
     revision++;
@@ -261,7 +272,8 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
     applying.value = false;
     grouping.value = 0;
     dragging = false;
-    if (value) commit();
+    dirty = true;
+    if (value) commit(true);
   }, { immediate: true, flush: "sync" });
   onScopeDispose(() => { revision++; record.cancel(); });
 

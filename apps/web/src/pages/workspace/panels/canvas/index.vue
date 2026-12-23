@@ -23,7 +23,7 @@
     <!-- selectionKeyCode 不跟着 active 变：Vue Flow 按它给包着全部节点的 .vue-flow__pane 加减 selection 类，切一次项目整个画布都要重算样式；后台画布本来就收不到鼠标事件。 -->
     <vue-flow
       :id="runtimeKey"
-      :class="{ connectingFromSource: flow.connectionStartHandle.value?.type === 'source' }"
+      :class="{ connectingFromSource: flow.connectionStartHandle.value?.type === 'source', hasMiniMap: miniMapVisible }"
       :only-render-visible-elements="false"
       :applyDefault="false"
       :nodes-draggable="true"
@@ -64,7 +64,7 @@
         <component :is="remoteWrapper(type)" />
       </template>
       <background v-if="canvasId" :gap="16" patternColor="var(--el-border-color)" />
-      <alignmentGuides :lines="nodeAlignment.lines" />
+      <alignmentGuides :paths="nodeAlignment.paths" />
       <div v-if="!canvasId" class="canvasOverlay" role="status" @contextmenu.prevent @dragover.prevent @drop.prevent>
         {{ canvasMenuRef?.loadError || "从左上角打开一个画布，就可以开始创作啦" }}
       </div>
@@ -98,7 +98,7 @@
         :target="menuTarget"
         :remoteNodes="availableNodes"
         :disabled="!active || settingsVisible || !project?.directory || !canvasReady"
-        :dragging="isCanvasDragging"
+        :dragging="uiDragging"
         :pasteNode="pasteClipboardNode"
         :uploadFiles="canvasId && project?.directory ? selectFiles : undefined"
         :saveSelection="publicWeb ? undefined : saveSelectionToAssets"
@@ -119,7 +119,7 @@
         :batchHistory="canvasHistory.batch"
         :getSignal="() => canvasController.signal"
         :canDelete="canDeleteSelection"
-        :dragging="isCanvasDragging"
+        :dragging="uiDragging"
         :disabled="!canvasId || !project?.directory || nodeMenuRef?.deleting"
         @deleteSelection="deleteSelectedNodes" />
       <nodeSearch ref="nodeSearchRef" :disabled="!active || settingsVisible || !canvasId || !project?.directory" />
@@ -318,15 +318,89 @@ const assetLibraryRef = ref<InstanceType<typeof assetLibrary>>();
 const edgeDisconnect = ref<{ id: string; x: number; y: number }>();
 const flow = useVueFlow(props.runtimeKey);
 let dragCopy: ReturnType<InstanceType<typeof selectionToolbar>["startDragCopy"]>;
+type DragNodeState = {
+  id: string;
+  node: GraphNode;
+  el: HTMLElement | undefined;
+  isRoot: boolean;
+  parentId: string | undefined;
+  startX: number;
+  startY: number;
+  startComputedX: number;
+  startComputedY: number;
+  startTransform: string;
+  latestX: number;
+  latestY: number;
+  worldDeltaX: number;
+  worldDeltaY: number;
+  hasMove: boolean;
+  bypassWritten: boolean;
+};
+const canvasDragCountKey = Symbol.for("toonflow.canvasDragCount");
+const canvasDragHost = globalThis as typeof globalThis & { [canvasDragCountKey]?: number };
 const nodeAlignment = useNodeAlignment(flow);
 const pendingPositions = new Map<GraphNode, XYPosition>();
 let dragFrame: number | undefined;
-const isCanvasDragging = ref(false);
+// 拖拽态用非响应式布尔值隔离，避免起拖/松手唤醒全画布 N 个 stopPosition watcher；
+// 仅需隐藏的 2 个浮层组件（nodeMenu / selectionToolbar）订阅窄 ref uiDragging。
+let canvasDragging = false;
+let bypassDragging = false;
+let globalDragMarked = false;
+const uiDragging = shallowRef(false);
+const miniMapVisible = shallowRef(false);
+const dragNodeListeners = new Map<string, Set<(dragging: boolean) => void>>();
+const dragEndListeners = new Set<() => void>();
+const dragStates = new Map<string, DragNodeState>();
+const dragLeadIds: string[] = [];
+const markedDragElements = new Set<HTMLElement>();
+let selectionBoxElement: HTMLElement | undefined;
 const draggingNodeIds = new Set<string>();
 const dragStartPositions = new Map<string, XYPosition>();
 const pendingDragChanges = new Map<Node | Edge, { save: boolean; history: boolean }>();
 const endedDragPositions = new Map<string, XYPosition>();
 let dragSequence = 0;
+
+function setGlobalDrag(active: boolean) {
+  if (active === globalDragMarked) return;
+  globalDragMarked = active;
+  const next = Math.max(0, (canvasDragHost[canvasDragCountKey] ?? 0) + (active ? 1 : -1));
+  canvasDragHost[canvasDragCountKey] = next;
+  if (next > 0) document.documentElement.setAttribute("data-canvas-dragging", "");
+  else document.documentElement.removeAttribute("data-canvas-dragging");
+}
+
+function notifyDraggingNodes(ids: Iterable<string>, dragging: boolean) {
+  for (const id of ids) {
+    const listeners = dragNodeListeners.get(id);
+    if (!listeners) continue;
+    for (const listener of listeners) listener(dragging);
+  }
+}
+
+function registerCanvasDragListener(nodeId: string, listener: (dragging: boolean) => void) {
+  let listeners = dragNodeListeners.get(nodeId);
+  if (!listeners) {
+    listeners = new Set();
+    dragNodeListeners.set(nodeId, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    const current = dragNodeListeners.get(nodeId);
+    if (!current) return;
+    current.delete(listener);
+    if (!current.size) dragNodeListeners.delete(nodeId);
+  };
+}
+
+function registerCanvasDragEnd(listener: () => void) {
+  dragEndListeners.add(listener);
+  return () => { dragEndListeners.delete(listener); };
+}
+
+provide("registerCanvasDragListener", registerCanvasDragListener);
+provide("registerCanvasDragEnd", registerCanvasDragEnd);
+provide("canvasDragging", () => canvasDragging);
+provide("canvasMiniMapVisible", miniMapVisible);
 
 function clearDragFrame() {
   if (dragFrame !== undefined) cancelAnimationFrame(dragFrame);
@@ -334,43 +408,243 @@ function clearDragFrame() {
   pendingPositions.clear();
 }
 
-function flushDragPositions() {
-  if (dragFrame === undefined) return;
-  const moved: GraphNode[] = [];
-  for (const [node, position] of pendingPositions) {
-    if (flow.findNode(node.id) !== node) continue;
-    node.position = position;
-    node.dragging = true;
-    moved.push(node);
+function resolveWorldDelta(state: DragNodeState) {
+  let dx = state.hasMove ? state.latestX - state.startX : 0;
+  let dy = state.hasMove ? state.latestY - state.startY : 0;
+  let parentId = state.parentId;
+  let depth = 0;
+  while (parentId && depth++ < 32) {
+    const parent = dragStates.get(parentId);
+    if (!parent) break;
+    if (parent.hasMove) {
+      dx += parent.latestX - parent.startX;
+      dy += parent.latestY - parent.startY;
+    }
+    parentId = parent.parentId;
   }
-  clearDragFrame();
-  nodeAlignment.snap(moved, false);
+  state.worldDeltaX = dx;
+  state.worldDeltaY = dy;
 }
 
-onScopeDispose(clearDragFrame);
+function getLeadDelta() {
+  for (let i = 0; i < dragLeadIds.length; i++) {
+    const state = dragStates.get(dragLeadIds[i]!);
+    if (state?.hasMove) return { x: state.latestX - state.startX, y: state.latestY - state.startY };
+  }
+  return { x: 0, y: 0 };
+}
+
+function getNodeWorldPosition(node: GraphNode) {
+  let x = node.position.x;
+  let y = node.position.y;
+  let parentId = node.parentNode;
+  let depth = 0;
+  const visited = new Set([node.id]);
+  while (parentId && depth++ < 32 && !visited.has(parentId)) {
+    visited.add(parentId);
+    const parent = flow.findNode(parentId);
+    if (!parent) break;
+    x += parent.position.x;
+    y += parent.position.y;
+    parentId = parent.parentNode;
+  }
+  return { x, y };
+}
+
+function restoreDragVisuals() {
+  if (selectionBoxElement) {
+    selectionBoxElement.style.translate = "";
+    selectionBoxElement = undefined;
+  }
+  for (const state of dragStates.values()) {
+    if (!state.el || !state.bypassWritten) continue;
+    const live = flow.findNode(state.id);
+    if (!live || live !== state.node) {
+      if (state.el.style.transform !== state.startTransform) state.el.style.transform = state.startTransform;
+      continue;
+    }
+    const world = getNodeWorldPosition(live);
+    const unchanged = world.x === state.startComputedX && world.y === state.startComputedY && live.parentNode === state.parentId;
+    if (unchanged) {
+      if (state.el.style.transform !== state.startTransform) state.el.style.transform = state.startTransform;
+    } else if (state.el.style.transform.startsWith("translate3d(")) {
+      // Vue Flow 尚未重渲（如立即重开拖拽或同步回退）时，同步到最新世界坐标而非回滚到拖拽前。
+      state.el.style.transform = `translate(${world.x}px, ${world.y}px)`;
+    }
+  }
+}
+
+function clearMarkedDragElements() {
+  for (const element of markedDragElements) element.removeAttribute("data-dragging-node");
+  markedDragElements.clear();
+}
+
+function ensureDragNodeState(node: GraphNode) {
+  let state = dragStates.get(node.id);
+  if (state) return state;
+  const el = flow.vueFlowRef.value?.querySelector<HTMLElement>(`.vue-flow__node[data-id="${CSS.escape(node.id)}"]`) ?? undefined;
+  state = {
+    id: node.id,
+    node,
+    el,
+    isRoot: true,
+    parentId: node.parentNode,
+    startX: node.position.x,
+    startY: node.position.y,
+    startComputedX: node.computedPosition.x,
+    startComputedY: node.computedPosition.y,
+    startTransform: el?.style.transform ?? "",
+    latestX: node.position.x,
+    latestY: node.position.y,
+    worldDeltaX: 0,
+    worldDeltaY: 0,
+    hasMove: false,
+    bypassWritten: false,
+  };
+  dragStates.set(node.id, state);
+  dragLeadIds.push(node.id);
+  draggingNodeIds.add(node.id);
+  if (!dragStartPositions.has(node.id)) dragStartPositions.set(node.id, { x: node.position.x, y: node.position.y });
+  if (el) {
+    el.setAttribute("data-dragging-node", "");
+    markedDragElements.add(el);
+  }
+  return state;
+}
+
+// 第二批：逐节点 DOM transform 直写，完全旁路 Vue 响应式；松手时再一次性批写回 node.position。
+function flushDragVisualFrame() {
+  if (dragFrame !== undefined) {
+    cancelAnimationFrame(dragFrame);
+    dragFrame = undefined;
+  }
+  if (!bypassDragging) {
+    if (!pendingPositions.size) return;
+    const moved: GraphNode[] = [];
+    for (const [node, position] of pendingPositions) {
+      if (flow.findNode(node.id) !== node) continue;
+      node.position = position;
+      node.dragging = true;
+      moved.push(node);
+    }
+    pendingPositions.clear();
+    nodeAlignment.snap(moved, false);
+    return;
+  }
+  const lead = getLeadDelta();
+  const snap = nodeAlignment.snapDelta(lead.x, lead.y, false);
+  for (const state of dragStates.values()) {
+    resolveWorldDelta(state);
+    if (!state.el) continue;
+    state.el.style.transform = `translate3d(${state.startComputedX + state.worldDeltaX + snap.dx}px, ${state.startComputedY + state.worldDeltaY + snap.dy}px, 0px)`;
+    state.bypassWritten = true;
+  }
+  if (selectionBoxElement) {
+    selectionBoxElement.style.translate = `${lead.x + snap.dx}px ${lead.y + snap.dy}px`;
+  }
+}
+
+function commitBypassPositions() {
+  if (!bypassDragging) return undefined;
+  if (dragFrame !== undefined) {
+    cancelAnimationFrame(dragFrame);
+    dragFrame = undefined;
+  }
+  const lead = getLeadDelta();
+  const snap = nodeAlignment.snapDelta(lead.x, lead.y, false);
+  const committed = new Map<string, XYPosition>();
+  let movedAny = false;
+  for (const state of dragStates.values()) {
+    const node = flow.findNode(state.id);
+    if (!node || node !== state.node || node.draggable === false) continue;
+    resolveWorldDelta(state);
+    // 仅根节点（或没有被拖动祖先的节点）叠加吸附偏移；子节点保持相对坐标，避免随父组双倍偏移。
+    const addSnap = state.isRoot;
+    const nextX = state.latestX + (addSnap ? snap.dx : 0);
+    const nextY = state.latestY + (addSnap ? snap.dy : 0);
+    if (nextX === state.startX && nextY === state.startY) continue;
+    const position = { x: nextX, y: nextY };
+    state.hasMove = true;
+    node.position = position;
+    committed.set(state.id, position);
+    endedDragPositions.set(state.id, position);
+    queueDragChange(node, true, true);
+    movedAny = true;
+  }
+  if (selectionBoxElement) {
+    selectionBoxElement.style.translate = "";
+    selectionBoxElement = undefined;
+  }
+  bypassDragging = false;
+  if (movedAny) canvasHistory.record();
+  return committed;
+}
+
+function flushDragPositions() {
+  if (bypassDragging) {
+    commitBypassPositions();
+    return;
+  }
+  if (dragFrame === undefined) return;
+  flushDragVisualFrame();
+}
+
+onScopeDispose(() => {
+  clearDragFrame();
+  restoreDragVisuals();
+  clearMarkedDragElements();
+  setGlobalDrag(false);
+});
 // 画布自己应用节点和连线的变化（applyDefault 为 false）：Vue Flow 默认把每条变化拿到整个节点数组里逐个找，
 // 几千个节点一起量完尺寸时是平方级，打开这类画布要多卡几百毫秒。尺寸 Vue Flow 量完已经直接写进节点，
 // 只有缩放手柄（NodeResizer）和 expandParent 还要它另行处理，画布都没用到，其余变化照常交给它。
 flow.onNodesChange(changes => {
   if (!changes.length) return;
-  // Vue Flow 先发整批位置，再发 nodeDrag。松手只发 dragging=false，要先补上最后一帧。
-  // 拖动复制要在同一事件中还原原件，expandParent 要由 Vue Flow 调整父节点，保留同步路径。
-  if (!dragCopy && changes.every(change => change.type === "position")
-    && changes.every(change => change.dragging && change.position && !flow.findNode(change.id)?.expandParent)) {
-    for (const change of changes) {
-      const node = flow.findNode(change.id);
-      if (node) pendingPositions.set(node, change.position!);
+  // 拖动复制要在同一事件中还原原件，expandParent 要由 Vue Flow 调整父节点，保留同步路径；
+  // 其余拖拽移动直接走 DOM transform 旁路，松手时一次性批写回并保持吸附结果。
+  const allPosition = changes.every(change => change.type === "position");
+  if (allPosition && !dragCopy && changes.every(change => change.dragging && change.position)) {
+    const hasExpandParent = changes.some(change => flow.findNode(change.id)?.expandParent);
+    if (!hasExpandParent) {
+      bypassDragging = true;
+      for (const change of changes) {
+        const node = flow.findNode(change.id);
+        if (!node || node.draggable === false || !change.position) continue;
+        const state = ensureDragNodeState(node);
+        state.latestX = change.position.x;
+        state.latestY = change.position.y;
+        state.hasMove = true;
+      }
+      dragFrame ??= requestAnimationFrame(flushDragVisualFrame);
+      return;
     }
-    dragFrame ??= requestAnimationFrame(flushDragPositions);
-    return;
+    if (bypassDragging) commitBypassPositions();
   }
-  const rest = changes.filter(change => change.type !== "dimensions" || change.updateStyle || change.resizing !== undefined || flow.findNode(change.id)?.expandParent);
-  if (!rest.length) return;
-  flushDragPositions();
+  let committed: Map<string, XYPosition> | undefined;
+  if (bypassDragging && changes.some(change => change.type === "position" && !change.dragging)) {
+    for (const change of changes) {
+      if (change.type !== "position" || change.dragging || !change.position) continue;
+      const state = dragStates.get(change.id);
+      if (state) {
+        state.latestX = change.position.x;
+        state.latestY = change.position.y;
+        state.hasMove = true;
+      }
+    }
+    committed = commitBypassPositions();
+  }
+  const filtered = changes.filter(change => change.type !== "dimensions" || change.updateStyle || change.resizing !== undefined || flow.findNode(change.id)?.expandParent);
+  if (!filtered.length) return;
+  if (!committed && pendingPositions.size) flushDragPositions();
+  const rest = committed
+    ? filtered.map(change => change.type === "position" && committed!.has(change.id)
+      ? { ...change, position: committed!.get(change.id) }
+      : change)
+    : filtered;
   flow.applyNodeChanges(rest);
 });
 flow.onEdgesChange(changes => flow.applyEdgeChanges(changes));
-const deferredNodes = useDeferredNodes(flow);
+const deferredNodes = useDeferredNodes(flow, () => canvasDragging);
 const mediaResults = useMediaToolResults(flow);
 const persistentNodes = computed<GraphNode[]>((previous) => {
   const nodes = flow.nodes.value.filter(mediaResults.isPersistent);
@@ -395,27 +669,70 @@ function finishDragCopy() {
   dragCopy = undefined;
 }
 
-function updateDraggingNodeMarkers() {
-  for (const element of flow.vueFlowRef.value?.querySelectorAll<HTMLElement>(".vue-flow__node") ?? []) {
-    element.toggleAttribute("data-dragging-node", draggingNodeIds.has(element.dataset.id ?? ""));
-  }
-}
-
 function beginCanvasDrag(nodes: GraphNode[]) {
-  if (!isCanvasDragging.value) {
-    isCanvasDragging.value = true;
+  if (!canvasDragging) {
+    canvasDragging = true;
+    uiDragging.value = true;
+    setGlobalDrag(true);
     dragSequence++;
     dragStartPositions.clear();
     pendingDragChanges.clear();
+    dragStates.clear();
+    dragLeadIds.length = 0;
+    bypassDragging = false;
   }
-  const moving = getSelectionTree([...nodes, ...flow.getNodes.value.filter(node => node.dragging)], flow.getNodes.value);
+  const allNodes = flow.getNodes.value;
+  const moving = getSelectionTree([...nodes, ...allNodes.filter(node => node.dragging)], allNodes);
+  const movingIds = new Set(moving.map(node => node.id));
+  const byId = new Map(allNodes.map(node => [node.id, node]));
+  const nodeElementMap = new Map<string, HTMLElement>();
+  for (const element of flow.vueFlowRef.value?.querySelectorAll<HTMLElement>(".vue-flow__node") ?? []) {
+    const id = element.dataset.id ?? "";
+    if (movingIds.has(id)) nodeElementMap.set(id, element);
+  }
+  selectionBoxElement = flow.vueFlowRef.value?.querySelector<HTMLElement>(".vue-flow__nodesselection") ?? undefined;
+  const newlyMarked: string[] = [];
   for (const node of moving) {
+    if (!draggingNodeIds.has(node.id)) newlyMarked.push(node.id);
     draggingNodeIds.add(node.id);
-    if (!dragStartPositions.has(node.id)) dragStartPositions.set(node.id, { ...node.position });
+    if (!dragStartPositions.has(node.id)) dragStartPositions.set(node.id, { x: node.position.x, y: node.position.y });
+    if (!dragStates.has(node.id)) {
+      let isRoot = true;
+      let parentId = node.parentNode;
+      let depth = 0;
+      while (parentId && depth++ < 32) {
+        if (movingIds.has(parentId)) { isRoot = false; break; }
+        parentId = byId.get(parentId)?.parentNode;
+      }
+      const el = nodeElementMap.get(node.id);
+      dragStates.set(node.id, {
+        id: node.id,
+        node,
+        el,
+        isRoot,
+        parentId: node.parentNode,
+        startX: node.position.x,
+        startY: node.position.y,
+        startComputedX: node.computedPosition.x,
+        startComputedY: node.computedPosition.y,
+        startTransform: el?.style.transform ?? "",
+        latestX: node.position.x,
+        latestY: node.position.y,
+        worldDeltaX: 0,
+        worldDeltaY: 0,
+        hasMove: false,
+        bypassWritten: false,
+      });
+      if (isRoot && node.draggable !== false) dragLeadIds.push(node.id);
+      if (el) {
+        el.setAttribute("data-dragging-node", "");
+        markedDragElements.add(el);
+      }
+    }
   }
   canvasElement.value?.setAttribute("data-dragging-nodes", "");
   canvasElement.value?.toggleAttribute("data-will-change", draggingNodeIds.size <= 8);
-  updateDraggingNodeMarkers();
+  notifyDraggingNodes(newlyMarked, true);
 }
 
 function queueDragChange(element: Node | Edge, save: boolean, history: boolean) {
@@ -424,7 +741,7 @@ function queueDragChange(element: Node | Edge, save: boolean, history: boolean) 
 }
 
 function finishCanvasDrag(nodes: GraphNode[] = [], immediate = false) {
-  if (!isCanvasDragging.value) return;
+  if (!canvasDragging) return;
   flushDragPositions();
   const copied = !!dragCopy;
   finishDragCopy();
@@ -432,19 +749,29 @@ function finishCanvasDrag(nodes: GraphNode[] = [], immediate = false) {
   nodeAlignment.stop();
   const sequence = dragSequence;
   const finish = () => {
-    if (!isCanvasDragging.value || sequence !== dragSequence) return;
+    if (!canvasDragging || sequence !== dragSequence) return;
     for (const [id, position] of dragStartPositions) {
       const node = flow.findNode(id);
       if (!node || (node.position.x === position.x && node.position.y === position.y)) continue;
       endedDragPositions.set(id, { ...node.position });
       queueDragChange(node, true, true);
     }
-    isCanvasDragging.value = false;
+    const endedIds = [...draggingNodeIds];
+    canvasDragging = false;
+    uiDragging.value = false;
+    bypassDragging = false;
+    setGlobalDrag(false);
+    restoreDragVisuals();
+    dragStates.clear();
+    dragLeadIds.length = 0;
     draggingNodeIds.clear();
     dragStartPositions.clear();
     canvasElement.value?.removeAttribute("data-dragging-nodes");
     canvasElement.value?.removeAttribute("data-will-change");
-    updateDraggingNodeMarkers();
+    clearMarkedDragElements();
+    notifyDraggingNodes(endedIds, false);
+    deferredNodes.resume();
+    for (const listener of dragEndListeners) listener();
     const changes = [...pendingDragChanges];
     pendingDragChanges.clear();
     let save = false;
@@ -459,7 +786,7 @@ function finishCanvasDrag(nodes: GraphNode[] = [], immediate = false) {
       scheduleCanvasSave();
     }
     if (history) canvasHistory.record();
-    void canvasHistory.finishDrag();
+    void canvasHistory.finishDrag(history);
     void nextTick(() => endedDragPositions.clear());
   };
   if (immediate) finish();
@@ -467,7 +794,7 @@ function finishCanvasDrag(nodes: GraphNode[] = [], immediate = false) {
 }
 
 flow.onNodeDragStart(({ event, nodes }) => {
-  if (isCanvasDragging.value) finishCanvasDrag([], true);
+  if (canvasDragging) finishCanvasDrag([], true);
   beginCanvasDrag(nodes);
   nodeAlignment.start(nodes);
   if (!props.active || props.settingsVisible) return;
@@ -477,9 +804,9 @@ flow.onNodeDragStart(({ event, nodes }) => {
     dragCopy = selectionToolbarRef.value?.startDragCopy(nodes.filter(mediaResults.isPersistent), withEdges);
   }
 });
-// 先吸附再交给拖动复制，副本跟随吸附后的位置。
+// 旁路拖拽时吸附已在 rAF 内完成；仅拖动复制 / expandParent 同步路径在此执行。
 flow.onNodeDrag(({ nodes }) => {
-  if (dragFrame !== undefined) return;
+  if (bypassDragging || dragFrame !== undefined) return;
   nodeAlignment.snap(nodes, !!dragCopy);
   dragCopy?.update();
 });
@@ -1202,7 +1529,7 @@ async function writeCanvas(directory: string, fileName: string, text: string) {
 
 const saveCanvas = debounce((directory: string, fileName: string) => {
   saveViewportCanvas.cancel();
-  if (isCanvasDragging.value) {
+  if (canvasDragging) {
     changedWhilePaused = true;
     return;
   }
@@ -1349,7 +1676,7 @@ watch(
       // 延后挂载的节点在挂载时写入自己的数据不算修改，和打开画布时一起挂载的节点一样。
       const changed = () => !deferredNodes.mounting.has(element.id) && collab.changed(element);
       const deferDuringDrag = (save: boolean, history: boolean) => {
-        if (!isCanvasDragging.value || !isNode(element) || (!draggingNodeIds.has(element.id) && !element.dragging)) return false;
+        if (!canvasDragging || !isNode(element) || (!draggingNodeIds.has(element.id) && !element.dragging)) return false;
         queueDragChange(element, save, history);
         return true;
       };
@@ -1365,14 +1692,15 @@ watch(
         onStructureChange,
         { deep: true, flush: "post" }
       );
-      // 拖拽期间跳过位置监听，结束时由 dragStartPositions 统一比对提交；非拖拽位移仍正常监听。
+      // 不读取响应式拖拽态，避免起拖/松手唤醒全画布所有节点的位置监听；非拖拽位移仍正常监听。
       const stopPosition = isNode(element)
         ? watch(
-            () => isCanvasDragging.value && (draggingNodeIds.has(element.id) || element.dragging) ? undefined : `${element.position.x},${element.position.y}`,
+            [() => element.position.x, () => element.position.y],
             (current, previous) => {
-              if (current === undefined || previous === undefined) return;
+              if (!previous) return;
+              if (canvasDragging && (draggingNodeIds.has(element.id) || element.dragging)) return;
               const ended = endedDragPositions.get(element.id);
-              if (ended && ended.x === element.position.x && ended.y === element.position.y) { endedDragPositions.delete(element.id); return; }
+              if (ended && ended.x === current[0] && ended.y === current[1]) { endedDragPositions.delete(element.id); return; }
               if (changed()) scheduleCanvasChange();
             },
             { flush: "post" },
@@ -1769,11 +2097,13 @@ function zoomCanvas(event: WheelEvent | (Event & { scale: number })) {
     // ACT: 失焦时收不到实体 Ctrl 的按键事件，悬停收到的 Ctrl+滚轮按普通步长处理。WebKit 仍以原生手势为准。
     const pinching = event.ctrlKey && (gestureScale !== undefined
       || document.hasFocus() && !pressedCodes.has("ControlLeft") && !pressedCodes.has("ControlRight"));
+    // 新增 Command/Meta + 滚轮缩放，与现有 Ctrl + 滚轮并存；双键同按时不重复触发，避免影响触控板捏合（ctrlKey wheel）。
+    const metaZoom = event.metaKey && !event.ctrlKey;
     const explicitZoom = shortcutPressed(event, wheelZoomShortcut.value, pressedCodes);
-    // 默认滚轮缩放时保留控件自己的滚动，Ctrl+滚轮由画布统一处理，避免节点再次放大步长。
-    if (defaultWheelZoom.value && !event.ctrlKey && !explicitZoom
+    // 默认滚轮缩放时保留控件自己的滚动，Ctrl/Meta+滚轮由画布统一处理，避免节点再次放大步长。
+    if (defaultWheelZoom.value && !event.ctrlKey && !metaZoom && !explicitZoom
       && event.target.closest(".nowheel, input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='slider']")) return;
-    if (!pinching && !defaultWheelZoom.value && !explicitZoom) {
+    if (!pinching && !metaZoom && !defaultWheelZoom.value && !explicitZoom) {
       if (!event.ctrlKey) return;
       // 实体 Ctrl 未绑定缩放时，阻止 Vue Flow 和节点骨架将它误判为捏合。
       factor = 1;
@@ -2213,28 +2543,35 @@ const defaultEdgeOptions = markRaw({
     will-change: transform;
   }
 
-  // 框选拖动时 dragging 只挂在选区矩形上，节点本身只带 selected；节点超过 8 个时不强开合成层。
-  &[data-dragging-nodes][data-will-change] :deep(.vue-flow__node:is(.selected, .dragging)) {
+  // 框选拖动时节点通过 data-dragging-node 标记；超过 8 个节点时不强开合成层。
+  &[data-dragging-nodes][data-will-change] :deep(.vue-flow__node[data-dragging-node]) {
     will-change: transform;
+  }
+
+  // 拖拽期间隐藏相连边（数据不变，松手即恢复）。
+  &[data-dragging-nodes] :deep(.vue-flow__edges) {
+    display: none !important;
   }
 
   &[data-dragging-nodes] :deep(.vue-flow__node[data-dragging-node]),
   &[data-dragging-nodes] :deep(.vue-flow__node.dragging) {
+    border-radius: 0 !important;
     box-shadow: none !important;
     filter: none !important;
     backdrop-filter: none !important;
     transition: none !important;
   }
 
-  &[data-dragging-nodes] :deep(.vue-flow__node[data-dragging-node] > .nodeSkeleton :is(.contentCard, .videoContent, .videoPreview, .posterImage)),
-  &[data-dragging-nodes] :deep(.vue-flow__node.dragging > .nodeSkeleton :is(.contentCard, .videoContent, .videoPreview, .posterImage)) {
+  &[data-dragging-nodes] :deep(.vue-flow__node[data-dragging-node] > .nodeSkeleton :is(.contentCard, .el-card__body, .videoPlayer, .videoContent, .videoPreview, .posterImage, .imageEditor, .imageEditor img, .imageEditor .thumbnail)),
+  &[data-dragging-nodes] :deep(.vue-flow__node.dragging > .nodeSkeleton :is(.contentCard, .el-card__body, .videoPlayer, .videoContent, .videoPreview, .posterImage, .imageEditor, .imageEditor img, .imageEditor .thumbnail)) {
+    border-radius: 0 !important;
     box-shadow: none !important;
     filter: none !important;
     backdrop-filter: none !important;
     transition: none !important;
   }
 
-  &.edgesHidden :deep(.vue-flow__edges:not(:has(.edgeNodeActive))) {
+  &.edgesHidden :deep(.vue-flow__edge:not(.edgeNodeActive)) {
     display: none;
   }
   &.edgesHidden :deep(.vue-flow__handle:not(.connectedNodeActive)) {

@@ -88,7 +88,15 @@
       @contextmenu.stop>
       <slot name="bottom" />
     </div>
-    <div v-show="!documentTarget" class="titleBar" :class="{ touchDetail: interactive && titleDetail && !node.selected }">
+    <div
+      v-show="!documentTarget"
+      class="titleBar"
+      :class="{
+        touchDetail: interactive && titleDetail && !node.selected,
+        hasActions: !!(processingTask?.cancel || (interactive && engaged)),
+        labelFocusVisible,
+        actionsFocusVisible,
+      }">
       <component :is="icon ?? IconBox" class="titleIcon" :size="16" aria-hidden="true" />
       <input
         v-if="editingLabel && interactive"
@@ -108,16 +116,32 @@
         class="labelText"
         :tabindex="interactive ? 0 : undefined"
         :title="interactive ? `${label}（双击编辑名称）` : label"
+        @focus="labelFocusVisible = ($event.target as Element).matches?.(':focus-visible') ?? false"
+        @blur="labelFocusVisible = false"
         @dblclick="interactive && ($event.stopPropagation(), editLabel())"
         @keydown.enter.stop.prevent="editLabel">
         {{ label }}
       </span>
       <span v-if="titleDetail && !processingTask?.cancel" class="titleDetail" dir="ltr">{{ titleDetail }}</span>
-      <div v-if="processingTask?.cancel" class="nodeActions processingActions nodrag nopan" @pointerdown.stop @mousedown.stop @dblclick.stop>
+      <div
+        v-if="processingTask?.cancel"
+        class="nodeActions processingActions nodrag nopan"
+        @focusin="updateActionsFocus"
+        @focusout="updateActionsFocus"
+        @pointerdown.stop
+        @mousedown.stop
+        @dblclick.stop>
         <el-button text :icon="IconPlayerStopFilled" :loading="processingTask.cancelling" :disabled="processingTask.cancelling"
           :title="processingTask.cancelling ? '正在取消…' : '取消处理'" :aria-label="processingTask.cancelling ? '正在取消…' : '取消处理'" @click.stop="processingTask.cancel()" />
       </div>
-      <div v-else-if="interactive && engaged" class="nodeActions nodrag nopan" @pointerdown.stop @mousedown.stop @dblclick.stop>
+      <div
+        v-else-if="interactive && engaged"
+        class="nodeActions nodrag nopan"
+        @focusin="updateActionsFocus"
+        @focusout="updateActionsFocus"
+        @pointerdown.stop
+        @mousedown.stop
+        @dblclick.stop>
         <el-button
           :icon="IconRefresh"
           :loading="loading || reloading"
@@ -321,6 +345,17 @@ const selectionLinkVisible = inject<ShallowRef<boolean> | undefined>("selectionL
 // 悬停才出现的标题栏按钮和端口图标，到指针第一次移到节点上、键盘焦点进入或在纯触屏设备上才创建：
 // 几百个节点同屏时，这些平时看不见的按钮和图标占了近一半的页面元素。已连接、正在连线和选区连线时的端口图标照常显示。
 const engaged = ref(globalThis.matchMedia?.("(any-pointer: coarse) and (hover: none)").matches ?? false);
+const labelFocusVisible = ref(false);
+const actionsFocusVisible = ref(false);
+function updateActionsFocus(event: FocusEvent) {
+  const container = event.currentTarget as HTMLElement | null;
+  if (event.type === "focusin") {
+    actionsFocusVisible.value = (event.target as Element | null)?.matches?.(":focus-visible") ?? false;
+    return;
+  }
+  const next = event.relatedTarget as Element | null;
+  actionsFocusVisible.value = !!(container && next && container.contains(next) && next.matches?.(":focus-visible"));
+}
 const nodeEvent = useNodeEvent();
 if (!props.readOnly) node.isValidTargetPos = (...args) => interactive.value && nodeEvent.emit("canConnect", ...args);
 const {
@@ -372,6 +407,13 @@ const mediaWidth = computed(() => {
   const width = props.readOnly ? NaN : Number.parseFloat(String(style?.width));
   return Math.max(mediaMinWidth.value, Number.isFinite(width) ? width : 240 * aspect + 18);
 });
+// 直接在 .vue-flow__node 上维护 mediaSizedNode 类，避免使用祖先 :has() 放大 WebKit 样式失效。
+watch([skeletonElement, () => !!mediaWidth.value], ([element, sized], _previous, onCleanup) => {
+  const nodeElement = element?.closest<HTMLElement>(".vue-flow__node");
+  if (!nodeElement) return;
+  nodeElement.classList.toggle("mediaSizedNode", sized);
+  onCleanup(() => nodeElement.classList.remove("mediaSizedNode"));
+}, { immediate: true, flush: "post" });
 const resizedStyle = computed(() => {
   if (mediaWidth.value) return { width: `${mediaWidth.value}px` };
   const style = typeof node.style === "function" ? node.style(node) : node.style;
@@ -773,7 +815,7 @@ watch(
 
 <style scoped>
 /* ACT: VueFlow 会把保存的 style 宽高写到外层；媒体节点的尺寸由比例决定，外层随内容自适应，避免为旧尺寸改写画布和撤销历史。 */
-:global(.vue-flow__node:has(> .nodeSkeleton.mediaSized)) {
+:global(.vue-flow__node.mediaSizedNode) {
   width: auto !important;
   height: auto !important;
 }
@@ -852,15 +894,14 @@ watch(
     pointer-events: auto;
   }
 
-  /* 键盘焦点只用主语位置的 :has 和兄弟选择器判断。写成 .titleBar:has(:focus-visible) .nodeActions 这种祖先位置时，
-     Chromium 匹配会沿祖先链逐级求值，此后画布里任一元素插入、移除都让全部节点重算样式，拖动吸附时每帧多出数毫秒。 */
+  /* 使用本地焦点类替代 :has()，避免 Chromium/WebKit 在节点内变动时对整画布重新求值。 */
   &:hover .titleBar .nodeActions,
-  .titleBar :focus-visible ~ .nodeActions,
-  .titleBar .nodeActions:has(:focus-visible) { visibility: visible; }
+  .titleBar.labelFocusVisible .nodeActions,
+  .titleBar.actionsFocusVisible .nodeActions { visibility: visible; }
 
-  &:hover .titleBar .titleDetail:has(+ .nodeActions),
-  .titleBar :focus-visible ~ .titleDetail:has(+ .nodeActions),
-  .titleBar .titleDetail:has(+ .nodeActions :focus-visible) { visibility: hidden; }
+  &:hover .titleBar.hasActions .titleDetail,
+  .titleBar.labelFocusVisible.hasActions .titleDetail,
+  .titleBar.actionsFocusVisible.hasActions .titleDetail { visibility: hidden; }
 
   &:hover,
   &.resizing {
@@ -962,7 +1003,6 @@ watch(
     .handleLayer {
       position: absolute;
       inset: 0;
-      container-type: size;
       pointer-events: none;
 
       &.left::before { right: 100%; }
@@ -1090,7 +1130,10 @@ watch(
     }
 
     .connectingFromSource &.targetZones {
-      .handleLayer { z-index: 10; }
+      .handleLayer {
+        z-index: 10;
+        container-type: size;
+      }
 
       .nodeHandle.target {
         &::before {
@@ -1140,11 +1183,10 @@ watch(
         .moreAction { display: inline-flex; }
       }
 
-      .titleDetail:has(+ .nodeActions) { visibility: hidden; }
-      /* 标题栏内没有键盘焦点时；同上，不在祖先位置使用 :has。 */
-      &.touchDetail {
-        .titleDetail:not(:focus-visible ~ *, :has(+ .nodeActions :focus-visible)) { visibility: visible; }
-        .nodeActions:not(:focus-visible ~ *, :has(:focus-visible)) { visibility: hidden; }
+      &.hasActions .titleDetail { visibility: hidden; }
+      &.touchDetail:not(.labelFocusVisible):not(.actionsFocusVisible) {
+        .titleDetail { visibility: visible; }
+        .nodeActions { visibility: hidden; }
       }
     }
   }

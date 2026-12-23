@@ -1,13 +1,13 @@
 import { lstat, readFile } from "@toonflow/file";
 import { createHash } from "node:crypto";
 import { extname } from "node:path";
-import { mediaMimeTypes, thumbnailSizes } from "@toonflow/node-shared/mediaTypes";
+import { mediaMimeTypes, thumbnailKind, thumbnailSizes } from "@toonflow/node-shared/mediaTypes";
 import { sendFile } from "@/utils/fileHttp";
 import { Router } from "express";
 import { z } from "zod";
 import u from "@/utils";
 import { validateFields } from "@/lib/middleware";
-import { success } from "@/lib/responseFormat";
+import { error, success } from "@/lib/responseFormat";
 
 const router = Router();
 
@@ -15,17 +15,24 @@ export default router.get("/", validateFields({ directory: z.string().min(1).max
   let { path } = await u.workspaceFile.resolveWorkspaceFile(req, req.query.directory as string, req.query.path as string);
   const file = await lstat(path);
   if (!file.isFile()) throw Object.assign(new Error("只能读取文件"), { status: 400 });
-  // 只要图片的像素尺寸：画布节点据此排版和显示分辨率，不必把原图读到页面里。
+  // 只要媒体像素尺寸：图片从文件头读出，视频在单机本机磁盘通过 ffprobe 读取，避免页面为排版加载原视频。
   if (req.query.imageSize === "true") {
-    const size = await u.mediaThumbnail.readImageSize(path);
-    if (!size) throw Object.assign(new Error("无法读取这张图片的尺寸"), { status: 415 });
+    const size = thumbnailKind(path) === "video"
+      ? await u.mediaThumbnail.readVideoSize(path)
+      : await u.mediaThumbnail.readImageSize(path);
+    if (!size) throw Object.assign(new Error("无法读取这个媒体的尺寸"), { status: 415 });
     res.set("Cache-Control", "no-store").json(success(size));
     return;
   }
   // 画布缩小显示时读取缩略图：与原文件放在同一目录，没有或已过期时先生成；原文件够小时仍返回原文件。
   if (req.query.thumbnail !== undefined) {
     const thumbnail = await u.mediaThumbnail.resolveThumbnail(path, Number(req.query.thumbnail), () => u.workspace.assertStorageAvailable(req));
-    if (!thumbnail) throw Object.assign(new Error("这个文件没有缩略图"), { status: 404 });
+    if (!thumbnail) {
+      const status = u.mediaThumbnail.getVideoPosterStatus(path, file);
+      res.set({ "Cache-Control": "no-store", ...(status !== "none" ? { "X-Toonflow-Thumbnail-Status": status } : {}) })
+        .status(404).json(error("这个文件没有缩略图", null, 404));
+      return;
+    }
     // 没能保存的缩略图直接返回这次缩好的内容，不让浏览器缓存，空间腾出来后改读保存的文件。
     if (typeof thumbnail !== "string") {
       res.set({ "Cache-Control": "no-store", "Content-Security-Policy": "sandbox", "X-Content-Type-Options": "nosniff" })

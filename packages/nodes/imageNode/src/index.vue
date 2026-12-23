@@ -32,7 +32,7 @@
     <template #topRightActions>
       <el-button :icon="IconPencil" :disabled="toolDialog?.busy || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy || !previewUrl || gridSplit?.splitting" text title="标记" aria-label="标记" @click.stop="startEditor('mark')" />
     </template>
-    <mediaNodePreview :src="previewUrl" class="imageContent nopan" :class="{ empty: !previewFile }" :inert="!!task" @size="rememberSize">
+    <mediaNodePreview :src="previewUrl" class="imageContent nopan" :class="{ empty: !previewFile }" :inert="!!task">
       <imageEditor
         v-if="previewUrl"
         ref="editor"
@@ -43,6 +43,7 @@
         :disabled="uploading || lighting?.generating || multiAngle?.generating || panorama?.busy"
         alt="节点图片"
         :eager="sizeUnknown"
+        @size="rememberSize"
         @error="ElMessage.error($event.message)" />
       <input ref="fileInput" class="fileInput" type="file" accept="image/*" aria-label="选择图片" :disabled="uploading || lighting?.generating || multiAngle?.generating || panorama?.busy" @change="uploadImage" />
       <div v-if="!task && !outputFile" class="emptyActions">

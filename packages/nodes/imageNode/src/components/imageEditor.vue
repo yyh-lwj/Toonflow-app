@@ -2,7 +2,7 @@
   <div class="imageEditor" :class="{ editing: mode, previewUnavailable: preparingPreview || previewError }" :style="{ '--imageRatio': displayRatio }" :aria-busy="preparingPreview" @pointerenter="hovering = true" @pointerleave="hovering = false">
     <!-- 画布上的原图按低优先级读取（须写在 src 之前才生效），大量图片同时加载时不排在普通接口前面。 -->
     <img v-if="originalWanted" ref="sourceImage" :class="{ thumbnailSource: thumbnailVisible }" fetchpriority="low" :src="previewSrc" :alt="alt" draggable="false" @load="imageLoaded" @error="handleError" />
-    <div v-if="thumbnailVisible" class="thumbnail" role="img" :aria-label="alt" :style="thumbnailImage ? { backgroundImage: `url('${thumbnailImage.src}')` } : undefined" />
+    <div v-if="thumbnailVisible" class="thumbnail" role="img" :aria-label="alt" :style="thumbnailImage ? { backgroundImage: `url(${JSON.stringify(thumbnailImage.src)})` } : undefined" />
     <div v-if="preparingPreview || previewError" class="previewStatus" role="status">{{ preparingPreview ? "正在生成兼容预览…" : previewFailure }}</div>
     <canvas
       v-if="mode"
@@ -72,7 +72,7 @@ import { buildInpaintPrompt, type InpaintDraftInput } from "../imageInpaint";
 
 // file 是 src 对应的工作区文件，用于读取与缩放相称的缩略图；不传时始终显示原图。eager 表示节点还不知道这张图的尺寸，需要读取原图得到。
 const props = defineProps<{ src: string; file?: NodeMediaValue; eager?: boolean; alt: string; toolbarTarget?: HTMLElement; disabled?: boolean; imageFormat?: string }>();
-const emit = defineEmits<{ error: [error: Error] }>();
+const emit = defineEmits<{ error: [error: Error]; size: [width: number, height: number] }>();
 const { src: previewSrc, preparing: preparingPreview, error: previewError, handleError, handleLoaded } = useMediaPreview(() => props.src, "image");
 const previewFailure = computed(() => props.imageFormat && previewError.value ? `无法处理这张 ${props.imageFormat} 图片：${previewError.value}。可先转为 PNG 或 JPEG 再导入。` : previewError.value);
 watch(previewError, message => { if (message) emit("error", new Error(previewFailure.value)); });
@@ -169,10 +169,15 @@ async function loadOriginal() {
 
 function imageLoaded(event: Event) {
   const image = event.target as HTMLImageElement;
-  if (image.currentSrc !== previewSrc.value) return;
+  if (image !== sourceImage.value || !previewSrc.value) return;
+  const expected = new URL(previewSrc.value, document.baseURI).href;
+  if (image.currentSrc !== expected && image.currentSrc !== previewSrc.value) return;
   handleLoaded(event);
   originalLoaded.value = true;
-  if (image.naturalWidth && image.naturalHeight) imageRatio.value = image.naturalWidth / image.naturalHeight;
+  if (image.naturalWidth && image.naturalHeight) {
+    imageRatio.value = image.naturalWidth / image.naturalHeight;
+    emit("size", image.naturalWidth, image.naturalHeight);
+  }
 }
 
 function cancel() {
@@ -502,15 +507,28 @@ defineExpose({ mode, busy, start, cancel, createInpaint, previewSrc, preparingPr
 
   .nodeSkeleton.resized & {
     height: 100%;
-    container-type: size;
 
     img,
-    .thumbnail,
-    .paintCanvas {
-      width: min(100cqw, calc(100cqh * var(--imageRatio)));
-      height: min(100cqh, calc(100cqw / var(--imageRatio)));
+    .thumbnail {
+      width: 100%;
+      height: 100%;
       max-width: none;
       max-height: none;
+    }
+
+    img { object-fit: contain; }
+
+    &.editing {
+      container-type: size;
+
+      img,
+      .thumbnail,
+      .paintCanvas {
+        width: min(100cqw, calc(100cqh * var(--imageRatio)));
+        height: min(100cqh, calc(100cqw / var(--imageRatio)));
+        max-width: none;
+        max-height: none;
+      }
     }
   }
 

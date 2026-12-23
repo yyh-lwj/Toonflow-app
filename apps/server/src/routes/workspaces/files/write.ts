@@ -62,5 +62,6 @@ export default router.put("/", validateFields({ directory: z.string().min(1).max
     });
   }
   finally { release(); }
+  u.mediaThumbnail.scheduleVideoPoster(path);
   res.json(success(revision ? { revision, operationId } : undefined));
 });

@@ -8,8 +8,6 @@
     :downloadUrl="!exporting && outputFile ? previewUrl : ''"
     :downloadName="outputFile?.url.split(/[\\/]/).at(-1)"
     :mediaAspect="previewFile ? videoAspect : 0"
-    @pointerover="hovered = $event.buttons === 0 && $event.pointerType !== 'touch' && !($event.target as Element).closest('.floatingSlot')"
-    @pointerleave="hovered = false"
     @fullscreen="player?.enterFullscreen()">
     <template #topActions>
       <el-button :icon="IconCameraAi" text :disabled="!outputFile || uploading || exporting || actions?.processing || actions?.creatingAnalysis" @click.stop="actions?.createRetake()">片段重拍</el-button>
@@ -39,7 +37,7 @@
         </template>
       </el-dropdown>
     </template>
-    <mediaNodePreview :src="exporting ? '' : previewUrl" class="videoContent nopan" :inert="!!task" @size="rememberSize">
+    <mediaNodePreview :src="exporting ? '' : previewUrl" class="videoContent nopan" :inert="!!task">
       <div v-if="exporting" class="exportLoading" role="status" aria-label="视频导出中">
         <el-progress type="circle" :percentage="exportProgress" :width="64" :strokeWidth="3" />
         <span>正在导出视频</span>
@@ -49,8 +47,7 @@
         ref="player"
         :src="previewUrl"
         :file="previewFile"
-        :eager="sizeUnknown"
-        :hoverPlaying="hovered && !task && !node.dragging" />
+        @loadedmetadata="readVideoSize" />
       <input ref="fileInput" class="fileInput" type="file" accept="video/*" aria-label="选择视频" :disabled="uploading || exporting || actions?.processing" @change="uploadVideo" />
       <div v-if="!task && !exporting && !outputs.video" class="emptyActions">
         <el-button
@@ -81,7 +78,7 @@
 <script setup lang="ts">
 import { computed, nextTick, provide, ref, watch } from "vue";
 import mediaNodePreview from "@toonflow/node-shared/mediaNodePreview";
-import { useMediaSize } from "@toonflow/node-shared/mediaThumbnail";
+import { useMediaSize, useNodeVisible } from "@toonflow/node-shared/mediaThumbnail";
 import { IconVideo, IconUpload, IconLibraryPhoto, IconReplace, IconMusic, IconLayersSubtract, IconScissors, IconMovie, IconCameraAi, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward } from "@tabler/icons-vue";
 import { ElButton, ElMessage, ElProgress, ElDropdown, ElDropdownMenu, ElDropdownItem } from "element-plus";
 import { nodeSkeleton, nodeTools, useNode, z, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
@@ -108,7 +105,6 @@ const toolMenu = ref<InstanceType<typeof mediaToolMenu>>();
 const toolsMounted = ref(false);
 watch(toolMenu, menu => { if (menu) toolsMounted.value = true; });
 const uploading = ref(false);
-const hovered = ref(false);
 const player = ref<InstanceType<typeof videoPlayer>>();
 const actions = ref<InstanceType<typeof videoActions>>();
 const exportProgress = computed(() => (node.data as typeof node.data & { exportProgress?: number }).exportProgress);
@@ -120,8 +116,31 @@ const previewUrl = files.useFileUrl(
   previewFile,
   (error) => showError(error, "视频读取失败")
 );
-// 节点记住视频的像素尺寸：打开画布时不加载视频就按最终大小排版，标题显示分辨率。
+// 节点记住视频的像素尺寸：打开画布时不加载视频就按最终大小排版，标题显示分辨率；进入视口附近且短暂停留后再向服务端查询，不阻塞首屏。
+const visible = useNodeVisible();
 const { resolution, aspect: videoAspect, unknown: sizeUnknown, remember: rememberSize } = useMediaSize(previewFile);
+function readVideoSize(event: Event) {
+  const video = event.target;
+  // 兼容预览转码会把奇数尺寸 pad 成偶数，仅原文件元数据允许写入 mediaSize。
+  if (exporting.value || !previewUrl.value || player.value?.previewSrc !== previewUrl.value || !(video instanceof HTMLVideoElement) || !video.videoWidth || !video.videoHeight) return;
+  const expected = new URL(previewUrl.value, document.baseURI).href;
+  if (video.currentSrc && video.currentSrc !== expected && video.currentSrc !== previewUrl.value) return;
+  rememberSize(video.videoWidth, video.videoHeight);
+}
+watch([() => previewFile.value?.url, sizeUnknown, visible], ([path, unknown, shown], _previous, onCleanup) => {
+  if (!path || !unknown || !shown) return;
+  let current = true;
+  const timer = window.setTimeout(() => {
+    let query: Promise<{ width: number; height: number }> | undefined;
+    try { query = files.getWorkspaceFiles().imageSize?.(path); } catch { return; }
+    if (!query) return;
+    void query.then(size => { if (current) rememberSize(size.width, size.height); }, () => {});
+  }, 150);
+  onCleanup(() => {
+    current = false;
+    window.clearTimeout(timer);
+  });
+}, { immediate: true });
 watch(videoAspect, async () => {
   await nextTick();
   updateNodeInternals();

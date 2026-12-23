@@ -7,6 +7,7 @@ import { prepareWorkspaceFfmpeg } from "@/utils/ffmpeg";
 import { assertStorageAvailable, resolveWorkspace, withWorkspaceWrite } from "@/utils/workspace";
 import { lockWorkspaceFiles, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
 import { acquireMediaSlot } from "./preview";
+import { scheduleVideoPoster } from "./thumbnail";
 
 export async function editWorkspaceVideo(req: Request, root: string, source: string, options: VideoEditOptions, signal: AbortSignal) {
   const project: string = req.body.directory;
@@ -40,6 +41,7 @@ export async function editWorkspaceVideo(req: Request, root: string, source: str
         }
       });
     } finally { unlock(); }
+    if (options.action !== "extractAudio") scheduleVideoPoster(join(root, `assets/${options.videoId}/video.mp4`));
     return { width: result.width, height: result.height };
   } catch (cause) {
     if (timeout.aborted && !signal.aborted) throw Object.assign(new Error("视频处理超时，请使用较短或较小的视频"), { status: 504 });

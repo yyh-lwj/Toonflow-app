@@ -36,7 +36,7 @@
         </template>
       </el-dropdown>
     </template>
-    <mediaNodePreview :src="displayUrl" class="videoContent nopan" @size="rememberSize">
+    <mediaNodePreview :src="displayUrl" class="videoContent nopan">
       <videoPlayer
         v-if="displayUrl"
         :key="displayUrl"
@@ -45,7 +45,6 @@
         :file="displayFile"
         :playRange="playRange"
         :label="previewMode === 'clip' ? '重拍选区预览' : '视频预览'"
-        :eager="sizeUnknown"
         @ready="value => value && startPreview()"
         @loadedmetadata="readDisplayDuration" />
       <div v-else class="videoEmpty" role="img" aria-label="暂无生成视频">
@@ -165,7 +164,7 @@
 
 <script setup lang="ts">
 import mediaNodePreview from "@toonflow/node-shared/mediaNodePreview";
-import { useMediaSize } from "@toonflow/node-shared/mediaThumbnail";
+import { useMediaSize, useNodeVisible } from "@toonflow/node-shared/mediaThumbnail";
 import { useMediaPreview } from "@toonflow/node-shared/mediaPreview";
 import { computed, inject, nextTick, onMounted, onScopeDispose, provide, ref, shallowRef, watch } from "vue";
 import { ElButton, ElCard, ElOption, ElOptionGroup, ElDropdown, ElDropdownMenu, ElDropdownItem } from "element-plus";
@@ -761,8 +760,23 @@ watch(clipPlaying, (playing, _previous, onCleanup) => {
 });
 const displayUrl = computed(() => previewMode.value === "result" ? previewUrl.value || sourceUrl.value : sourceUrl.value);
 const displayFile = computed(() => previewMode.value === "result" && outputFile.value ? outputFile.value : sourceFile.value);
-// 节点记住正在显示的视频的像素尺寸：打开画布时不加载视频就按最终大小排版，标题显示分辨率。
+// 节点记住正在显示的视频的像素尺寸：打开画布时不加载视频就按最终大小排版，标题显示分辨率；进入视口附近且短暂停留后再向服务端查询，不阻塞首屏。
+const visible = useNodeVisible();
 const { resolution, aspect: videoAspect, unknown: sizeUnknown, remember: rememberSize } = useMediaSize(displayFile);
+watch([() => displayFile.value?.url, sizeUnknown, visible], ([path, unknown, shown], _previous, onCleanup) => {
+  if (!path || !unknown || !shown) return;
+  let current = true;
+  const timer = window.setTimeout(() => {
+    let query: Promise<{ width: number; height: number }> | undefined;
+    try { query = files.getWorkspaceFiles().imageSize?.(path); } catch { return; }
+    if (!query) return;
+    void query.then(size => { if (current) rememberSize(size.width, size.height); }, () => {});
+  }, 150);
+  onCleanup(() => {
+    current = false;
+    window.clearTimeout(timer);
+  });
+}, { immediate: true });
 watch(videoAspect, async () => {
   await nextTick();
   updateNodeInternals();
@@ -772,7 +786,7 @@ let pendingPreview: { time: number; play: boolean } | undefined;
 watch([sourceUrl, previewUrl], () => { pendingPreview = undefined; previewMode.value = previewUrl.value ? "result" : "full"; }, { immediate: true });
 async function startPreview() {
   await nextTick();
-  if (!pendingPreview || !player.value?.ready) return;
+  if (!pendingPreview || !player.value) return;
   const { time, play } = pendingPreview;
   pendingPreview = undefined;
   player.value.seek(time);
@@ -1011,7 +1025,15 @@ nodeEvent.on("delete", async () => {
 });
 
 function readDisplayDuration(event: Event) {
-  const video = event.currentTarget as HTMLVideoElement;
+  const video = event.target;
+  if (!(video instanceof HTMLVideoElement) || !displayUrl.value) return;
+  // 兼容预览转码会把奇数尺寸 pad 成偶数，仅原文件元数据允许写入 mediaSize。
+  if (player.value?.previewSrc === displayUrl.value && video.videoWidth && video.videoHeight) {
+    const expected = new URL(displayUrl.value, document.baseURI).href;
+    if (!video.currentSrc || video.currentSrc === expected || video.currentSrc === displayUrl.value) {
+      rememberSize(video.videoWidth, video.videoHeight);
+    }
+  }
   if (sourceUrl.value && displayUrl.value === sourceUrl.value && Number.isFinite(video.duration)) sourceDuration.value = video.duration;
 }
 

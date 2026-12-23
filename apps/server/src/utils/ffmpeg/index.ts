@@ -37,6 +37,45 @@ export function mediaEnvironment() {
   return Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "FFREPORT"));
 }
 
+type AvailableTools = { ffmpeg: string; ffprobe: string } | undefined;
+const toolsAvailableTtl = 5 * 60_000;
+const toolsMissingTtl = 60_000;
+let toolsCache: { mode: FfmpegMode; expiresAt: number; tools: AvailableTools } | undefined;
+let toolsInFlight: { mode: FfmpegMode; promise: Promise<AvailableTools> } | undefined;
+
+function readFfmpegMode(): FfmpegMode {
+  const raw = conf.get("settings", {}).ffmpeg;
+  const value = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  return value.mode === "download" || value.mode === "system" ? value.mode : "auto";
+}
+
+export function clearFfmpegToolsCache() {
+  toolsCache = undefined;
+  toolsInFlight = undefined;
+}
+
+export function isAvailableFfmpegToolsCachedMissing() {
+  const mode = readFfmpegMode();
+  return !!toolsCache && toolsCache.mode === mode && Date.now() < toolsCache.expiresAt && !toolsCache.tools;
+}
+
+export async function getAvailableFfmpegTools(): Promise<AvailableTools> {
+  const mode = readFfmpegMode();
+  if (toolsCache && toolsCache.mode === mode && Date.now() < toolsCache.expiresAt) return toolsCache.tools;
+  if (toolsInFlight && toolsInFlight.mode === mode) return toolsInFlight.promise;
+  const promise = getToolStatus(directory, mode, translateError).then(status => {
+    const tools = !status.ffmpeg.path || status.ffmpeg.error || !status.ffprobe.path || status.ffprobe.error
+      ? undefined
+      : { ffmpeg: status.ffmpeg.path, ffprobe: status.ffprobe.path };
+    toolsCache = { mode, tools, expiresAt: Date.now() + (tools ? toolsAvailableTtl : toolsMissingTtl) };
+    return tools;
+  }).finally(() => {
+    if (toolsInFlight?.promise === promise) toolsInFlight = undefined;
+  });
+  toolsInFlight = { mode, promise };
+  return promise;
+}
+
 export async function prepareWorkspaceFfmpeg(signal?: AbortSignal) {
   signal?.throwIfAborted();
   const { tools } = await getStatus();
@@ -104,6 +143,7 @@ export function startDownload(source: SourceId) {
   downloadError = undefined;
   reportDownload({ phase: "downloading", received: 0 });
   void installFfmpeg(directory, source, active.signal, reportDownload).then(() => {
+    clearFfmpegToolsCache();
     reportDownload({ phase: "completed", received: 0 });
   }).catch((error: unknown) => {
     downloadError = error;

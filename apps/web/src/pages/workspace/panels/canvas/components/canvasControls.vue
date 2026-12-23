@@ -124,7 +124,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, inject, onBeforeUnmount, ref, watch, type ShallowRef } from "vue";
 import { Panel, useVueFlow, type XYPosition } from "@vue-flow/core";
 import { MiniMap } from "@vue-flow/minimap";
 import { IconLayoutDashboard, IconMap, IconMagnet, IconRoute2, IconFocusCentered } from "@tabler/icons-vue";
@@ -150,6 +150,9 @@ const snapEnabled = defineModel<boolean>("snapEnabled", { required: true });
 const showEdges = defineModel<boolean>("showEdges", { required: true });
 const assetsVisible = defineModel<boolean>("assetsVisible", { default: false });
 const showMap = ref(false);
+const miniMapVisible = inject<ShallowRef<boolean> | undefined>("canvasMiniMapVisible", undefined);
+watch(showMap, visible => { if (miniMapVisible) miniMapVisible.value = visible; }, { immediate: true });
+onBeforeUnmount(() => { if (miniMapVisible) miniMapVisible.value = false; });
 const zoomMenuVisible = ref(false);
 const flow = useVueFlow();
 const propertiesTarget = computed(() => {
@@ -232,6 +235,7 @@ async function undoArrange() {
 
 <style lang="scss" scoped>
 .canvasMiniMap.vue-flow__minimap { bottom: 42px; }
+:global(html[data-canvas-dragging] .canvasMiniMap.vue-flow__minimap) { content-visibility: hidden; }
 
 // 触屏放大控制按钮，地图与窄屏避让距离按 42px 的卡片高度同步；须写在窄屏规则之前，避免覆盖窄屏位置。
 @media (any-pointer: coarse) {

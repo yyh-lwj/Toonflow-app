@@ -44,7 +44,7 @@ export async function mountRemoteNode(flow: ReturnType<typeof useVueFlow>, node?
  * ACT: 每批的数量按上一批的脚本用时调到约 40 毫秒，随后一帧的排版和测量没有算进去；页面一直不空闲时最多 0.5 秒挂一批。
  * 每批另有一笔和节点总数成正比的开销（Vue Flow 检查节点是否都量过尺寸、整理按钮判断能否整理等），批太小总用时反而成倍增加。
  */
-export function useDeferredNodes(flow: ReturnType<typeof useVueFlow>) {
+export function useDeferredNodes(flow: ReturnType<typeof useVueFlow>, isDragging: () => boolean = () => false) {
   const pending = new Map<string, () => void>();
   // 正在挂载的节点：节点挂载时会写入自己的数据（如补上默认输出），这不算修改，自动保存和撤销记录据此跳过。
   const mounting = new Set<string>();
@@ -88,7 +88,12 @@ export function useDeferredNodes(flow: ReturnType<typeof useVueFlow>) {
   async function mountBatch(deadline?: IdleDeadline) {
     scheduled = false;
     if (!pending.size) return void (waitingSince = 0);
-    // 拖动、缩放画布时每帧之间只剩几毫秒空闲，这时挂一批会让操作掉帧：先等一等，最多等 0.5 秒。
+    // 拖拽期间完全暂停离屏节点抢占挂载，避免超过 500ms 后中途尖峰；松手后由 resume 恢复。
+    if (isDragging()) {
+      waitingSince = 0;
+      return;
+    }
+    // 缩放画布时每帧之间只剩几毫秒空闲，这时挂一批会让操作掉帧：先等一等，最多等 0.5 秒。
     const now = performance.now();
     waitingSince ||= now;
     if (deadline && deadline.timeRemaining() < 20 && now - waitingSince < 500) return schedule();
@@ -108,13 +113,17 @@ export function useDeferredNodes(flow: ReturnType<typeof useVueFlow>) {
   }
 
   function schedule() {
-    if (scheduled || !pending.size) return;
+    if (isDragging() || scheduled || !pending.size) return;
     scheduled = true;
     if (typeof requestIdleCallback === "function") requestIdleCallback(mountBatch, { timeout: 200 });
     else setTimeout(mountBatch, 16);
   }
 
+  function resume() {
+    if (pending.size) schedule();
+  }
+
   Object.defineProperty(flow, mountPendingNodesKey, { configurable: true, value: (id?: string) => mount(id === undefined ? undefined : [id]) });
   onScopeDispose(() => pending.clear());
-  return { defer, mount, mounting };
+  return { defer, mount, mounting, resume };
 }

@@ -1,5 +1,9 @@
 <template>
-  <main class="workspacePage" :class="{ sideToolbar: activePanel === 'canvas' && canvasLayout.side }"
+  <main class="workspacePage" :class="{
+      sideToolbar: activePanel === 'canvas' && canvasLayout.side,
+      hasCornerSearch: activePanel === 'canvas' && canvasLayout.cornerSearch && !!canvasPanelRef?.canvasId,
+      hasTopRightAgent: activePanel === 'canvas' && canvasLayout.agent === 'topRight' && agentAvailable && !agentVisible,
+    }"
     :data-canvas-layout="activePanel === 'canvas' ? generalSettings.canvasLayoutMode : undefined"
     :data-agent-position="activePanel === 'canvas' ? canvasLayout.agent : undefined"
     :inert="workspaceStore.projectLoadingVisible || !active" :style="{ '--agentWidth': `${agentAvailable && agentVisible ? agentWidth : 0}px` }">
@@ -430,8 +434,8 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
     .workspaceTools .bottomTools .agentButton { top: 15px; bottom: auto; }
   }
   @container canvasWorkspace (min-width: 1041px) {
-    &:has(.cornerSearch) :deep(.balanceMenuPanel),
-    &[data-agent-position="topRight"]:has(.agentButton) :deep(.balanceMenuPanel) {
+    &.hasCornerSearch :deep(.balanceMenuPanel),
+    &.hasTopRightAgent :deep(.balanceMenuPanel) {
       right: 50px;
       max-width: calc(50% - 140px);
     }
@@ -570,6 +574,16 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
       }
     }
   }
+}
+
+:global(html[data-canvas-dragging] .workspacePage .workspaceMenu > .el-card),
+:global(html[data-canvas-dragging] .workspacePage .canvasMenu),
+:global(html[data-canvas-dragging] .workspacePage .canvasControlsCard),
+:global(html[data-canvas-dragging] .workspacePage .panelSwitcher),
+:global(html[data-canvas-dragging] .workspacePage .cornerSearch),
+:global(html[data-canvas-dragging] .workspacePage .toolMenu) {
+  background: var(--el-bg-color-overlay) !important;
+  backdrop-filter: none !important;
 }
 
 @keyframes agentFlow {
