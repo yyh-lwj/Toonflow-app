@@ -1,3 +1,5 @@
+type ImageMode = "text" | "singleImage" | "multiReference";
+
 type VideoMode =
   | "singleImage"
   | "startEndRequired"
@@ -22,6 +24,19 @@ type ProviderTaskValue =
   | { [key: string]: ProviderTaskValue };
 
 type ProviderTaskData = { [key: string]: ProviderTaskValue };
+
+interface ImageRequest {
+  model: string;
+  prompt: string;
+  images?: MediaInput[];
+  mask?: MediaInput;
+  n?: number;
+  ratio?: string;
+  size?: string;
+  quality?: string;
+  outputFormat?: string;
+  other?: Record<string, unknown>;
+}
 
 interface VideoRequest {
   model: string;
@@ -51,6 +66,11 @@ interface ProviderPriceReference {
 
 type ProviderPriceRequest =
   | ({
+      type: "image";
+      images?: ProviderPriceReference[];
+      mask?: ProviderPriceReference;
+    } & Omit<ImageRequest, "images" | "mask">)
+  | ({
       type: "video";
       images?: ProviderPriceReference[];
       videos?: ProviderPriceReference[];
@@ -59,7 +79,7 @@ type ProviderPriceRequest =
       lastFrame?: ProviderPriceReference;
     } & Omit<VideoRequest, "images" | "videos" | "audios" | "firstFrame" | "lastFrame">)
   | {
-      type: "image" | "audio";
+      type: "audio";
       model: string;
       [key: string]: unknown;
     };
@@ -112,14 +132,40 @@ interface ModelSpec {
   pricing: PricingRule;
 }
 
+interface ImageModelSpec {
+  label: string;
+  sizes: readonly string[];
+  defaultSize: string;
+  ratios: readonly string[];
+  defaultRatio: string;
+  maxImages: number;
+  maxPrompt: number;
+  defaultDuration: number;
+  pricing: PricingRule;
+}
+
 interface DynamicCatalogCache {
   expiresAt: number;
   apiKeyHash: string;
   specs: Record<string, ModelSpec>;
-  nonVideoModels: Record<string, { label: string; modality: string }>;
+  imageSpecs: Record<string, ImageModelSpec>;
+  unsupportedModels: Record<string, { label: string; modality: string }>;
 }
 
 const BASE_URL = "https://chengfengdu.icu";
+const SUPPORTED_IMAGE_MODEL_ID = "gpt-image-2.6-sunburst-s2";
+const DEFAULT_IMAGE_SIZES = ["1K", "2K", "4K"] as const;
+const DEFAULT_IMAGE_RATIOS = ["1:1", "3:2", "2:3", "16:9", "9:16", "4:3", "3:4"] as const;
+const MAX_IMAGE_BATCH_N = 10;
+const TERMINAL_FAILURE_STATUSES = new Set([
+  "failed",
+  "failure",
+  "error",
+  "rejected",
+  "cancelled",
+  "canceled",
+  "expired",
+]);
 const MAX_ASSET_BYTES = 15 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 120_000;
 const QUERY_TIMEOUT_MS = 30_000;
@@ -129,6 +175,20 @@ const MAX_WAIT_MS = 45 * 60 * 1000;
 const DYNAMIC_CATALOG_TTL_MS = 5 * 60 * 1000;
 
 let dynamicCatalogCache: DynamicCatalogCache | null = null;
+
+const IMAGE_MODEL_SPECS: Record<string, ImageModelSpec> = {
+  [SUPPORTED_IMAGE_MODEL_ID]: {
+    label: "gpt-image-2.6-sunburst · 高清生图",
+    sizes: DEFAULT_IMAGE_SIZES,
+    defaultSize: "1K",
+    ratios: DEFAULT_IMAGE_RATIOS,
+    defaultRatio: "1:1",
+    maxImages: 16,
+    maxPrompt: 12000,
+    defaultDuration: 5,
+    pricing: { type: "fixed", credits: 1 },
+  },
+};
 
 function intRange(min: number, max: number): number[] {
   const list: number[] = [];
@@ -591,6 +651,75 @@ function parseCatalogEntryToSpec(item: Record<string, unknown>): ModelSpec | nul
   };
 }
 
+function parseCatalogEntryToImageSpec(item: Record<string, unknown>): ImageModelSpec {
+  const fallback = IMAGE_MODEL_SPECS[SUPPORTED_IMAGE_MODEL_ID];
+  const label =
+    typeof item.display_name === "string" && item.display_name.trim()
+      ? item.display_name.trim()
+      : fallback.label;
+  const caps =
+    item.capabilities && typeof item.capabilities === "object"
+      ? (item.capabilities as Record<string, unknown>)
+      : {};
+
+  const parsedSizes = Array.isArray(caps.resolutions)
+    ? [
+        ...new Set(
+          caps.resolutions
+            .filter((v): v is string => typeof v === "string" && v.trim() !== "")
+            .map((v) => v.trim()),
+        ),
+      ]
+    : [];
+  const sizes = parsedSizes.length > 0 ? parsedSizes : [...fallback.sizes];
+
+  const rawDefaultRes =
+    typeof caps.default_resolution === "string" ? caps.default_resolution.trim() : "";
+  const matchedDefaultSize = rawDefaultRes
+    ? sizes.find((s) => s.toLowerCase() === rawDefaultRes.toLowerCase())
+    : undefined;
+  const defaultSize =
+    matchedDefaultSize ??
+    sizes.find((s) => s.toLowerCase() === fallback.defaultSize.toLowerCase()) ??
+    sizes[0];
+
+  const parsedRatios = Array.isArray(caps.ratios)
+    ? [
+        ...new Set(
+          caps.ratios
+            .filter((v): v is string => typeof v === "string" && v.trim() !== "")
+            .map((v) => v.trim()),
+        ),
+      ]
+    : [];
+  const ratios = parsedRatios.length > 0 ? parsedRatios : [...fallback.ratios];
+  const defaultRatio = ratios.includes(fallback.defaultRatio) ? fallback.defaultRatio : ratios[0];
+
+  const maxImages =
+    typeof caps.max_images === "number" && Number.isFinite(caps.max_images) && caps.max_images >= 0
+      ? Math.floor(caps.max_images)
+      : fallback.maxImages;
+  const maxPrompt =
+    typeof caps.max_prompt === "number" && Number.isFinite(caps.max_prompt) && caps.max_prompt > 0
+      ? Math.floor(caps.max_prompt)
+      : fallback.maxPrompt;
+
+  const parsedPricing = parseCatalogPricing(item, sizes);
+  const pricing = parsedPricing.type === "unknown" ? fallback.pricing : parsedPricing;
+
+  return {
+    label,
+    sizes,
+    defaultSize,
+    ratios,
+    defaultRatio,
+    maxImages,
+    maxPrompt,
+    defaultDuration: fallback.defaultDuration,
+    pricing,
+  };
+}
+
 async function fetchDynamicCatalog(
   ctx: ProviderContext,
   apiKey?: string,
@@ -617,7 +746,8 @@ async function fetchDynamicCatalog(
     : [];
 
   const specs: Record<string, ModelSpec> = {};
-  const nonVideoModels: Record<string, { label: string; modality: string }> = {};
+  const imageSpecs: Record<string, ImageModelSpec> = {};
+  const unsupportedModels: Record<string, { label: string; modality: string }> = {};
 
   for (const raw of dataList) {
     if (!raw || typeof raw !== "object") continue;
@@ -629,8 +759,12 @@ async function fetchDynamicCatalog(
       typeof item.display_name === "string" && item.display_name.trim()
         ? item.display_name.trim()
         : id;
+    if (modality === "image" && id === SUPPORTED_IMAGE_MODEL_ID) {
+      imageSpecs[id] = parseCatalogEntryToImageSpec(item);
+      continue;
+    }
     if (modality !== "video") {
-      nonVideoModels[id] = { label, modality };
+      unsupportedModels[id] = { label, modality };
       continue;
     }
     const parsed = parseCatalogEntryToSpec(item);
@@ -643,7 +777,8 @@ async function fetchDynamicCatalog(
     apiKeyHash,
     expiresAt: Date.now() + DYNAMIC_CATALOG_TTL_MS,
     specs,
-    nonVideoModels,
+    imageSpecs,
+    unsupportedModels,
   };
   return dynamicCatalogCache;
 }
@@ -658,16 +793,90 @@ async function getModelSpec(
     return staticSpec;
   }
 
+  const staticImageSpec = IMAGE_MODEL_SPECS[modelId];
+  if (staticImageSpec) {
+    throw new Error(`模型「${staticImageSpec.label}」是图片模型，请使用图片生成节点调用`);
+  }
+
   const catalog = await fetchDynamicCatalog(ctx, apiKey);
-  const nonVideo = catalog.nonVideoModels[modelId];
-  if (nonVideo) {
-    throw new Error(`模型「${nonVideo.label}」为 ${nonVideo.modality} 类型，当前供应商暂仅支持视频生成`);
+  const dynamicImageSpec = catalog.imageSpecs[modelId];
+  if (dynamicImageSpec) {
+    throw new Error(`模型「${dynamicImageSpec.label}」是图片模型，请使用图片生成节点调用`);
+  }
+  const unsupported = catalog.unsupportedModels[modelId];
+  if (unsupported) {
+    throw new Error(`模型「${unsupported.label}」为 ${unsupported.modality} 类型，当前供应商视频节点不支持该模型`);
   }
   const dynamicSpec = catalog.specs[modelId];
   if (!dynamicSpec) {
     throw new Error(`不支持的模型：${modelId}（请先在供应商设置中点击获取最新模型刷新列表）`);
   }
   return dynamicSpec;
+}
+
+async function getImageModelSpec(
+  ctx: ProviderContext,
+  modelId: string,
+  apiKey?: string,
+): Promise<ImageModelSpec> {
+  const cleanId = modelId?.trim();
+  if (!cleanId) {
+    throw new Error("请选择图片模型");
+  }
+
+  const staticImageSpec = IMAGE_MODEL_SPECS[cleanId];
+  if (staticImageSpec) {
+    return staticImageSpec;
+  }
+
+  const staticVideoSpec = MODEL_SPECS[cleanId];
+  if (staticVideoSpec) {
+    throw new Error(`模型「${staticVideoSpec.label}」是视频模型，请使用视频生成节点调用`);
+  }
+
+  try {
+    const catalog = await fetchDynamicCatalog(ctx, apiKey);
+    const dynamicImageSpec = catalog.imageSpecs[cleanId];
+    if (dynamicImageSpec) {
+      return dynamicImageSpec;
+    }
+    const dynamicVideoSpec = catalog.specs[cleanId];
+    if (dynamicVideoSpec) {
+      throw new Error(`模型「${dynamicVideoSpec.label}」是视频模型，请使用视频生成节点调用`);
+    }
+    const unsupported = catalog.unsupportedModels[cleanId];
+    if (unsupported) {
+      if (unsupported.modality === "image") {
+        throw new Error(
+          `模型「${unsupported.label}」暂未开放接入，当前图片生成仅支持 ${SUPPORTED_IMAGE_MODEL_ID}`,
+        );
+      }
+      throw new Error(
+        `模型「${unsupported.label}」为 ${unsupported.modality} 类型，不支持使用图片生成节点调用`,
+      );
+    }
+  } catch (error) {
+    ctx.signal?.throwIfAborted();
+    if (
+      error instanceof Error &&
+      /视频模型|暂未开放接入|不支持使用图片生成节点/.test(error.message)
+    ) {
+      throw error;
+    }
+  }
+
+  throw new Error(`不支持的图片模型：${cleanId}（当前仅支持 ${SUPPORTED_IMAGE_MODEL_ID}）`);
+}
+
+function estimateImageUnitCredits(spec: ImageModelSpec, size?: string): number {
+  if (spec.pricing.type === "fixed") {
+    return spec.pricing.credits;
+  }
+  if (spec.pricing.type === "per_resolution" && size) {
+    const value = lookupRate(spec.pricing.rates, size);
+    if (value !== undefined) return value;
+  }
+  return 1;
 }
 
 function applySpecConstraints(
@@ -837,7 +1046,7 @@ function inferImageExtension(mimeType?: string, fileName?: string): string {
     const dotIndex = fileName.lastIndexOf(".");
     if (dotIndex > 0) {
       const ext = fileName.slice(dotIndex + 1).toLowerCase();
-      if (["png", "jpg", "jpeg", "webp", "gif", "bmp"].includes(ext)) {
+      if (["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif"].includes(ext)) {
         return ext;
       }
     }
@@ -847,7 +1056,78 @@ function inferImageExtension(mimeType?: string, fileName?: string): string {
   if (lower.includes("webp")) return "webp";
   if (lower.includes("gif")) return "gif";
   if (lower.includes("bmp")) return "bmp";
+  if (lower.includes("avif")) return "avif";
   return "png";
+}
+
+function inferImageMimeFromBytes(
+  bytes: Uint8Array,
+  contentDisposition?: string | null,
+): string {
+  if (
+    bytes.byteLength >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return "image/png";
+  }
+  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (
+    bytes.byteLength >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return "image/webp";
+  }
+  if (
+    bytes.byteLength >= 4 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38
+  ) {
+    return "image/gif";
+  }
+  if (bytes.byteLength >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
+    return "image/bmp";
+  }
+  if (
+    bytes.byteLength >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  ) {
+    const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
+    if (brand === "avif" || brand === "avis") {
+      return "image/avif";
+    }
+  }
+  if (contentDisposition) {
+    const extMatch = /\.([a-zA-Z0-9]+)(?:["';\s]|$)/.exec(contentDisposition);
+    const ext = extMatch?.[1]?.toLowerCase();
+    if (ext === "jpg" || ext === "jpeg") return "image/jpeg";
+    if (ext === "webp") return "image/webp";
+    if (ext === "gif") return "image/gif";
+    if (ext === "bmp") return "image/bmp";
+    if (ext === "avif") return "image/avif";
+    if (ext === "png") return "image/png";
+  }
+  return "image/png";
 }
 
 function buildAssetFileName(index: number, mimeType?: string, rawName?: string): string {
@@ -1047,7 +1327,12 @@ async function prepareReferenceFields(
   return { reference_asset_ids: assetIds };
 }
 
-function extractTaskFailureMessage(ctx: ProviderContext, task: Record<string, unknown>): string {
+function extractTaskFailureMessage(
+  ctx: ProviderContext,
+  task: Record<string, unknown>,
+  mediaType: "video" | "image" = "video",
+): string {
+  const mediaLabel = mediaType === "image" ? "图片" : "视频";
   const errField = task.error;
   let detail = "";
   if (typeof errField === "string") {
@@ -1067,14 +1352,16 @@ function extractTaskFailureMessage(ctx: ProviderContext, task: Record<string, un
       ? (task.billing as Record<string, unknown>)
       : null;
   const refundedNote = billing?.refunded === true ? "（冻结积分已退还）" : "";
-  return (detail ? `视频生成失败：${detail}` : "视频生成任务失败") + refundedNote;
+  return (detail ? `${mediaLabel}生成失败：${detail}` : `${mediaLabel}生成任务失败`) + refundedNote;
 }
 
-async function downloadCompletedVideo(
+async function downloadCompletedMedia(
   ctx: ProviderContext,
   apiKey: string,
   taskId: string,
+  mediaType: "video" | "image",
 ): Promise<MediaAsset[]> {
+  const mediaLabel = mediaType === "image" ? "图片" : "视频";
   const url = `${BASE_URL}/v1/videos/${encodeURIComponent(taskId)}/content?download=1`;
   const response = await ctx.tool.fetch(url, {
     method: "GET",
@@ -1086,7 +1373,7 @@ async function downloadCompletedVideo(
 
   if (!response.ok) {
     const payload = await readResponsePayload(response);
-    const message = formatHttpError(ctx, response.status, payload, "下载生成视频失败");
+    const message = formatHttpError(ctx, response.status, payload, `下载生成${mediaLabel}失败`);
     if (response.status === 410 || response.status === 404) {
       throw markTaskFailed(message);
     }
@@ -1095,10 +1382,36 @@ async function downloadCompletedVideo(
 
   const buffer = await response.arrayBuffer();
   if (buffer.byteLength === 0) {
-    throw new Error("下载生成视频失败：返回文件为空");
+    throw new Error(`下载生成${mediaLabel}失败：返回文件为空`);
   }
 
-  const rawContentType = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ?? "";
+  const bytes = new Uint8Array(buffer);
+  const rawContentType =
+    response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ?? "";
+
+  if (mediaType === "image") {
+    if (!rawContentType.startsWith("image/") && rawContentType !== "application/octet-stream") {
+      throw new Error("下载生成图片失败：响应类型 " + rawContentType + " 不是图片文件");
+    }
+    const mimeType = rawContentType.startsWith("image/")
+      ? rawContentType === "image/jpg"
+        ? "image/jpeg"
+        : rawContentType
+      : inferImageMimeFromBytes(bytes, response.headers.get("content-disposition"));
+    const ext = inferImageExtension(mimeType);
+
+    ctx.signal?.throwIfAborted();
+    return [
+      {
+        mediaType: "image",
+        type: "binary",
+        data: bytes,
+        mimeType,
+        name: `${taskId}.${ext}`,
+      },
+    ];
+  }
+
   if (!rawContentType.startsWith("video/") && rawContentType !== "application/octet-stream") {
     throw new Error("下载生成视频失败：响应类型 " + rawContentType + " 不是视频文件");
   }
@@ -1109,36 +1422,38 @@ async function downloadCompletedVideo(
     {
       mediaType: "video",
       type: "binary",
-      data: new Uint8Array(buffer),
+      data: bytes,
       mimeType,
       name: `${taskId}.mp4`,
     },
   ];
 }
 
-async function pollAndDownloadVideo(
+async function pollAndDownloadTask(
   ctx: ProviderContext,
   apiKey: string,
   taskId: string,
+  mediaType: "video" | "image",
 ): Promise<MediaAsset[]> {
+  const mediaLabel = mediaType === "image" ? "图片" : "视频";
   const deadline = Date.now() + MAX_WAIT_MS;
   const statusUrl = `${BASE_URL}/v1/videos/${encodeURIComponent(taskId)}`;
 
   while (true) {
     ctx.signal?.throwIfAborted();
     if (Date.now() >= deadline) {
-      throw new Error(`等待视频生成超时（任务 ID：${taskId}），稍后可恢复任务继续查询`);
+      throw new Error(`等待${mediaLabel}生成超时（任务 ID：${taskId}），稍后可恢复任务继续查询`);
     }
 
     let response: Response;
     try {
-    response = await ctx.tool.fetch(statusUrl, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-      },
-      signal: createTimeoutSignal(QUERY_TIMEOUT_MS, ctx.signal),
-    });
+      response = await ctx.tool.fetch(statusUrl, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+        },
+        signal: createTimeoutSignal(QUERY_TIMEOUT_MS, ctx.signal),
+      });
     } catch {
       ctx.signal?.throwIfAborted();
       await sleep(POLL_INTERVAL_MS, ctx.signal);
@@ -1154,7 +1469,7 @@ async function pollAndDownloadVideo(
       continue;
     }
     if (!response.ok) {
-      const message = formatHttpError(ctx, response.status, payload, "查询视频任务状态失败");
+      const message = formatHttpError(ctx, response.status, payload, `查询${mediaLabel}任务状态失败`);
       if (response.status === 404 || response.status === 410) {
         throw markTaskFailed(message);
       }
@@ -1167,27 +1482,22 @@ async function pollAndDownloadVideo(
     }
 
     if (!payload || typeof payload !== "object") {
-      throw new Error("查询视频任务状态返回格式异常");
+      throw new Error(`查询${mediaLabel}任务状态返回格式异常`);
     }
 
     const task = payload as Record<string, unknown>;
     const status = typeof task.status === "string" ? task.status.trim() : "";
 
     if (status === "completed") {
-      return await downloadCompletedVideo(ctx, apiKey, taskId);
+      return await downloadCompletedMedia(ctx, apiKey, taskId, mediaType);
     }
 
-    if (
-      status === "failed" || status === "failure" || status === "error" || status === "rejected" ||
-      status === "cancelled" ||
-      status === "canceled" ||
-      status === "expired"
-    ) {
-      throw markTaskFailed(extractTaskFailureMessage(ctx, task));
+    if (TERMINAL_FAILURE_STATUSES.has(status)) {
+      throw markTaskFailed(extractTaskFailureMessage(ctx, task, mediaType));
     }
 
     if (status !== "queued" && status !== "processing" && status !== "needs_review") {
-      throw new Error(`视频任务返回未知状态：${status || "空"}`);
+      throw new Error(`${mediaLabel}任务返回未知状态：${status || "空"}`);
     }
 
     await sleep(POLL_INTERVAL_MS, ctx.signal);
@@ -1197,7 +1507,7 @@ async function pollAndDownloadVideo(
 export default {
   id: "chengfengdu",
   label: "乘风渡AI",
-  version: "2.6.10",
+  version: "2.6.11",
   apiUrl: "https://chengfengdu.icu",
   modelsUrl: "https://chengfengdu.icu/public/api-catalog",
   transformModels(this: ProviderContext, payload: unknown) {
@@ -1212,10 +1522,57 @@ export default {
     const seenIds = new Set<string>();
     for (const raw of data) {
       const item = raw as Record<string, unknown>;
-      if (!item || item.modality !== "video") continue;
+      if (!item || typeof item !== "object") continue;
+      const id = typeof item.id === "string" ? item.id.trim() : "";
+      const isTargetImage = item.modality === "image" && id === SUPPORTED_IMAGE_MODEL_ID;
+      if (item.modality !== "video" && !isTargetImage) continue;
+      if (isTargetImage) {
+        if (this.config.onlySd === true) continue;
+        if (!id || seenIds.has(id)) continue;
+        seenIds.add(id);
+        const fallback = IMAGE_MODEL_SPECS[SUPPORTED_IMAGE_MODEL_ID];
+        const capabilities = (item.capabilities ?? {}) as Record<string, unknown>;
+        const imageSizes = cleanStrings(capabilities.resolutions);
+        const imageRatios = cleanStrings(capabilities.ratios);
+        const rawModes = cleanStrings(capabilities.modes).map((m) => m.toLowerCase());
+        const rawMaxImages =
+          typeof capabilities.max_images === "number" &&
+          Number.isFinite(capabilities.max_images) &&
+          capabilities.max_images >= 0
+            ? Math.floor(capabilities.max_images)
+            : fallback.maxImages;
+        let imageMode: ImageMode[];
+        if (rawModes.length > 0) {
+          imageMode = [];
+          if (rawModes.includes("text2img")) imageMode.push("text");
+          if (rawModes.includes("img2img") && rawMaxImages !== 0) {
+            imageMode.push(rawMaxImages === 1 ? "singleImage" : "multiReference");
+          }
+          if (imageMode.length === 0) {
+            imageMode = ["text", "multiReference"];
+          }
+        } else {
+          imageMode =
+            rawMaxImages === 0
+              ? ["text"]
+              : rawMaxImages === 1
+                ? ["text", "singleImage"]
+                : ["text", "multiReference"];
+        }
+        models.push({
+          id,
+          label: (typeof item.display_name === "string" && item.display_name.trim()) || fallback.label,
+          type: "image",
+          modelInfo: {
+            mode: imageMode,
+            imageSizes: imageSizes.length > 0 ? imageSizes : [...fallback.sizes],
+            imageRatios: imageRatios.length > 0 ? imageRatios : [...fallback.ratios],
+          },
+        });
+        continue;
+      }
       if (this.config.onlySd === true && ![item.series, item.id, item.display_name]
         .some(value => typeof value === "string" && /seedance|seedence|\bsd\b/i.test(value))) continue;
-      const id = typeof item.id === "string" ? item.id.trim() : "";
       if (!id || seenIds.has(id)) continue;
       seenIds.add(id);
       const capabilities = (item.capabilities ?? {}) as Record<string, unknown>;
@@ -1278,7 +1635,7 @@ export default {
     return { data: models };
   },
   readme:
-    "乘风渡AI 开放 API v1 视频生成供应商（更新日期：2026-12-25）。\n\n- 获取密钥：登录 https://chengfengdu.icu/developers 在控制台自助创建 `cfd_live_...` 格式的 API Key。\n- 模型列表：内置 23 款 Seedance (SD) 系列视频模型作初始列表，已补齐时长、分辨率、比例与参考图模式；通过「获取模型」按钮拉取平台当前全部在架视频模型并整体替换列表，下架模型自动删除；对新拉取的视频模型会自动读取平台实时能力规格进行校验与调用。\n- 支持能力：文生视频、单图生视频与多图参考生视频，支持积分余额查询、实时报价（未填提示词或未添加参考图时亦可预估，quote 接口不可用时自动回退本地估价）、异步任务恢复与鉴权 MP4 下载。\n- 注意事项：当前开放 API 暂未提供图片、音频生成以及参考视频、参考音频与独立尾帧字段；平台生成的成品默认保留 24 小时，任务完成后会自动下载回本地保存。",
+    "乘风渡AI 开放 API v1 视频与图片生成供应商（更新日期：2026-12-25）。\n\n- 获取密钥：登录 https://chengfengdu.icu/developers 在控制台自助创建 `cfd_live_...` 格式的 API Key。\n- 模型列表：内置 24 款模型作初始列表，包含 23 款 Seedance (SD) 系列视频模型与 1 款高清生图模型（`gpt-image-2.6-sunburst-s2`，即「gpt-image-2.6-sunburst · 高清生图」），已补齐时长、分辨率、比例与参考图模式；通过「获取模型」按钮可拉取平台当前在架视频模型与该高清生图模型并整体替换列表，下架模型自动删除（开启「只保留 SD 模型」时，该图片模型及其他非 SD 模型会被过滤）；对新拉取的视频模型会自动读取平台实时能力规格进行校验与调用。\n- 支持能力：视频支持文生视频、单图生视频与多图参考生视频；图片新增 `gpt-image-2.6-sunburst · 高清生图`（支持文生图与多图参考生图，提供 1K/2K/4K 三档分辨率、7 种画幅比例，全档统一 1 积分/张按张计费，最多支持 16 张参考图）；同时支持积分余额查询、实时报价（未填提示词或未添加参考图时亦可预估，quote 接口不可用时自动回退本地估价）、异步任务恢复与鉴权成品下载。\n- 注意事项：图片生成当前仅开放 `gpt-image-2.6-sunburst-s2` 这一个高清生图模型，平台其他图片模型与音频生成暂未接入；视频暂不支持参考视频、参考音频与独立尾帧字段；平台生成的成品默认保留 24 小时，任务完成后会自动下载回本地保存。",
   rules: [
     {
       type: "input",
@@ -1513,6 +1870,14 @@ export default {
       "durationResolutionMap": [
         { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
       ]
+    },
+    {
+      "id": "gpt-image-2.6-sunburst-s2",
+      "label": "gpt-image-2.6-sunburst · 高清生图",
+      "type": "image",
+      "mode": ["text", "multiReference"],
+      "imageSizes": ["1K", "2K", "4K"],
+      "imageRatios": ["1:1", "3:2", "2:3", "16:9", "9:16", "4:3", "3:4"]
     }
   ],
 
@@ -1567,6 +1932,168 @@ export default {
     request: ProviderPriceRequest,
   ): Promise<ProviderPrice | null> {
     this.signal?.throwIfAborted();
+    if (request.type === "image") {
+      const modelId = request.model?.trim();
+      if (!modelId) {
+        return null;
+      }
+      const spec = IMAGE_MODEL_SPECS[modelId];
+      if (!spec) {
+        return null;
+      }
+
+      const apiKey = this.config?.apiKey?.trim().replace(/^Bearer\s+/i, "");
+      const tipParts: string[] = [];
+
+      let size = spec.defaultSize;
+      const rawSize = request.size?.trim();
+      if (rawSize) {
+        const matched = spec.sizes.find((item) => item.toLowerCase() === rawSize.toLowerCase());
+        if (matched) {
+          size = matched;
+        } else {
+          tipParts.push(
+            `模型不支持尺寸 ${rawSize}（可选 ${spec.sizes.join("/")}），已按默认 ${spec.defaultSize} 估算`,
+          );
+        }
+      }
+
+      let ratio = spec.defaultRatio;
+      const rawRatio = request.ratio?.trim();
+      if (rawRatio) {
+        if (spec.ratios.includes(rawRatio)) {
+          ratio = rawRatio;
+        } else {
+          tipParts.push(
+            `模型不支持比例 ${rawRatio}（可选 ${spec.ratios.join("/")}），已按默认 ${spec.defaultRatio} 估算`,
+          );
+        }
+      }
+
+      let count = 1;
+      if (request.n !== undefined) {
+        if (
+          typeof request.n === "number" &&
+          Number.isInteger(request.n) &&
+          request.n >= 1 &&
+          request.n <= MAX_IMAGE_BATCH_N
+        ) {
+          count = request.n;
+        } else if (
+          typeof request.n === "number" &&
+          Number.isInteger(request.n) &&
+          request.n > MAX_IMAGE_BATCH_N
+        ) {
+          count = MAX_IMAGE_BATCH_N;
+          tipParts.push(
+            `生成数量超过单次上限（最多 ${MAX_IMAGE_BATCH_N} 张），已按 ${MAX_IMAGE_BATCH_N} 张估算`,
+          );
+        } else {
+          tipParts.push(`生成数量 ${String(request.n)} 无效，已按默认 1 张估算`);
+        }
+      }
+
+      const promptText = typeof request.prompt === "string" ? request.prompt.trim() : "";
+      if (spec.maxPrompt > 0 && promptText.length > spec.maxPrompt) {
+        tipParts.push(`提示词超过上限（最多 ${spec.maxPrompt} 字符），生成前请精简`);
+      }
+
+      const refCount = request.images?.length ?? 0;
+      if (refCount > spec.maxImages) {
+        tipParts.push(`参考图超过上限（最多 ${spec.maxImages} 张），以下先按当前参数估算`);
+      }
+
+      if (request.mask) {
+        tipParts.push("当前平台不支持蒙版参数（mask），生成前请移除");
+      }
+      if (
+        request.quality !== undefined &&
+        request.quality !== null &&
+        String(request.quality).trim() !== ""
+      ) {
+        tipParts.push("当前平台不支持画质参数（quality），生成前请留空");
+      }
+      if (
+        request.outputFormat !== undefined &&
+        request.outputFormat !== null &&
+        String(request.outputFormat).trim() !== ""
+      ) {
+        tipParts.push("当前平台不支持自定义输出格式（outputFormat），生成前请留空");
+      }
+      if (request.other && Object.keys(request.other).some((k) => request.other?.[k] !== undefined)) {
+        tipParts.push("额外参数未计入估价，生成时不支持传入额外参数");
+      }
+
+      if (apiKey) {
+        try {
+          const quoteBody: Record<string, unknown> = {
+            model: modelId,
+            duration: spec.defaultDuration,
+            resolution: size,
+            ratio,
+          };
+          const response = await this.tool.fetch(`${BASE_URL}/v1/videos/quote`, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(quoteBody),
+            signal: createTimeoutSignal(QUERY_TIMEOUT_MS, this.signal),
+          });
+          const payload = await readResponsePayload(response);
+          if (response.ok && payload && typeof payload === "object") {
+            const quote = payload as Record<string, unknown>;
+            const unitCredits =
+              typeof quote.credits === "number"
+                ? quote.credits
+                : typeof quote.price_units === "number"
+                  ? quote.price_units
+                  : NaN;
+            if (Number.isFinite(unitCredits)) {
+              const totalCredits = unitCredits * count;
+              const pricingNote =
+                count > 1
+                  ? `1K/2K/4K 同价（${unitCredits} 积分/张），按张计费，共 ${count} 张将逐张提交生成`
+                  : `1K/2K/4K 同价（${unitCredits} 积分/张），按张计费`;
+              const quoteTips = [pricingNote, ...tipParts];
+              if (
+                typeof quote.balance_credits === "number" &&
+                (quote.sufficient === false || quote.balance_credits < totalCredits)
+              ) {
+                quoteTips.unshift(`当前可用积分不足（可用 ${quote.balance_credits} 积分）`);
+              }
+              return {
+                price: `${totalCredits} 积分`,
+                tips: formatPriceTips(quoteTips),
+                totalAmount: totalCredits,
+              };
+            }
+          }
+        } catch {
+          this.signal?.throwIfAborted();
+        }
+      }
+
+      const unitCredits = estimateImageUnitCredits(spec, size);
+      const totalCredits = unitCredits * count;
+      const pricingNote =
+        count > 1
+          ? `1K/2K/4K 同价（${unitCredits} 积分/张），按张计费，共 ${count} 张将逐张提交生成`
+          : `1K/2K/4K 同价（${unitCredits} 积分/张），按张计费`;
+      const fallbackTips = [pricingNote, ...tipParts];
+      if (!apiKey) {
+        fallbackTips.push("配置 API Key 后可实时校验最新锁价与余额");
+      } else {
+        fallbackTips.push("实时报价暂不可用，以下为本地估算，以实际账单为准");
+      }
+      return {
+        price: `${totalCredits} 积分`,
+        tips: formatPriceTips(fallbackTips),
+        totalAmount: totalCredits,
+      };
+    }
+
     if (request.type !== "video") {
       return null;
     }
@@ -1765,6 +2292,158 @@ export default {
     };
   },
 
+  async generateImage(this: ProviderContext, request: ImageRequest): Promise<MediaAsset[]> {
+    this.signal?.throwIfAborted();
+    const apiKey = requireApiKey(this.config);
+
+    const modelId = request.model?.trim() ?? "";
+    const spec = await getImageModelSpec(this, modelId, apiKey);
+
+    const prompt = request.prompt?.trim();
+    if (!prompt) {
+      throw new Error("请输入图片提示词");
+    }
+    if (spec.maxPrompt > 0 && prompt.length > spec.maxPrompt) {
+      throw new Error(`模型「${spec.label}」提示词长度不能超过 ${spec.maxPrompt} 个字符`);
+    }
+
+    if (request.mask !== undefined && request.mask !== null) {
+      throw new Error("乘风渡AI图片生成暂不支持蒙版（mask）参数");
+    }
+    if (
+      request.quality !== undefined &&
+      request.quality !== null &&
+      String(request.quality).trim() !== ""
+    ) {
+      throw new Error("乘风渡AI图片生成不支持自定义画质（quality）参数，请通过 1K/2K/4K 尺寸档位控制清晰度");
+    }
+    if (
+      request.outputFormat !== undefined &&
+      request.outputFormat !== null &&
+      String(request.outputFormat).trim() !== ""
+    ) {
+      throw new Error("乘风渡AI图片生成暂不支持指定输出格式（outputFormat）参数");
+    }
+    if (
+      request.other &&
+      Object.keys(request.other).some((k) => request.other?.[k] !== undefined)
+    ) {
+      throw new Error("存在当前供应商不支持的额外参数");
+    }
+
+    let size = spec.defaultSize;
+    if (request.size !== undefined && request.size.trim() !== "") {
+      const matched = spec.sizes.find(
+        (item) => item.toLowerCase() === request.size!.trim().toLowerCase(),
+      );
+      if (!matched) {
+        throw new Error(
+          `模型「${spec.label}」不支持尺寸 ${request.size}，可选值：${spec.sizes.join("、")}`,
+        );
+      }
+      size = matched;
+    }
+
+    let ratio = spec.defaultRatio;
+    if (request.ratio !== undefined && request.ratio.trim() !== "") {
+      const cleanRatio = request.ratio.trim();
+      if (!spec.ratios.includes(cleanRatio)) {
+        throw new Error(
+          `模型「${spec.label}」不支持画面比例 ${cleanRatio}，可选值：${spec.ratios.join("、")}`,
+        );
+      }
+      ratio = cleanRatio;
+    }
+
+    let count = 1;
+    if (request.n !== undefined) {
+      if (typeof request.n !== "number" || !Number.isInteger(request.n) || request.n < 1) {
+        throw new Error(`生成数量 n 必须为 1 到 ${MAX_IMAGE_BATCH_N} 之间的整数`);
+      }
+      if (request.n > MAX_IMAGE_BATCH_N) {
+        throw new Error(`单次最多生成 ${MAX_IMAGE_BATCH_N} 张图片，当前请求为 ${request.n} 张`);
+      }
+      count = request.n;
+    }
+
+    const referenceInputs = request.images ?? [];
+    if (referenceInputs.length > spec.maxImages) {
+      throw new Error(`模型「${spec.label}」最多支持 ${spec.maxImages} 张参考图片`);
+    }
+
+    const referenceFields = await prepareReferenceFields(this, apiKey, referenceInputs);
+    const results: MediaAsset[] = [];
+    const submittedTaskIds: string[] = [];
+
+    for (let i = 0; i < count; i++) {
+      this.signal?.throwIfAborted();
+      const clientRef =
+        count === 1
+          ? `tf-img-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+          : `tf-img-${Date.now()}-${i + 1}-${Math.random().toString(36).slice(2, 10)}`;
+
+      const body: Record<string, unknown> = {
+        model: modelId,
+        prompt,
+        duration: spec.defaultDuration,
+        resolution: size,
+        ratio,
+        client_reference: clientRef,
+        ...referenceFields,
+      };
+
+      const createResp = await this.tool.fetch(`${BASE_URL}/v1/videos/generations`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Idempotency-Key": clientRef,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+        signal: createTimeoutSignal(REQUEST_TIMEOUT_MS, this.signal),
+      });
+
+      const createPayload = await readResponsePayload(createResp);
+      if (!createResp.ok) {
+        throw new Error(
+          formatHttpError(this, createResp.status, createPayload, "创建图片生成任务失败"),
+        );
+      }
+
+      if (!createPayload || typeof createPayload !== "object") {
+        throw new Error("创建图片生成任务返回格式异常");
+      }
+
+      const taskObj = createPayload as Record<string, unknown>;
+      const taskId = typeof taskObj.id === "string" ? taskObj.id.trim() : "";
+      if (!taskId) {
+        throw new Error("创建图片生成任务成功，但未返回有效的任务 ID");
+      }
+
+      submittedTaskIds.push(taskId);
+      await this.saveTaskData?.({
+        taskId,
+        model: modelId,
+        clientReference: clientRef,
+        mediaType: "image",
+        ...(submittedTaskIds.length > 1 ? { taskIds: [...submittedTaskIds] } : {}),
+      });
+
+      const status = typeof taskObj.status === "string" ? taskObj.status.trim() : "";
+      if (TERMINAL_FAILURE_STATUSES.has(status)) {
+        throw markTaskFailed(extractTaskFailureMessage(this, taskObj, "image"));
+      }
+
+      const assets =
+        status === "completed"
+          ? await downloadCompletedMedia(this, apiKey, taskId, "image")
+          : await pollAndDownloadTask(this, apiKey, taskId, "image");
+      results.push(...assets);
+    }
+
+    return results;
+  },
+
   async generateVideo(this: ProviderContext, request: VideoRequest): Promise<MediaAsset[]> {
     this.signal?.throwIfAborted();
     const apiKey = requireApiKey(this.config);
@@ -1845,13 +2524,19 @@ export default {
       taskId,
       model: request.model,
       clientReference: clientRef,
+      mediaType: "video",
     });
 
-    if (taskObj.status === "completed") {
-      return await downloadCompletedVideo(this, apiKey, taskId);
+    const status = typeof taskObj.status === "string" ? taskObj.status.trim() : "";
+    if (TERMINAL_FAILURE_STATUSES.has(status)) {
+      throw markTaskFailed(extractTaskFailureMessage(this, taskObj, "video"));
     }
 
-    return await pollAndDownloadVideo(this, apiKey, taskId);
+    if (status === "completed") {
+      return await downloadCompletedMedia(this, apiKey, taskId, "video");
+    }
+
+    return await pollAndDownloadTask(this, apiKey, taskId, "video");
   },
 
   async resumeTask(this: ProviderContext, data: ProviderTaskData): Promise<MediaAsset[]> {
@@ -1859,11 +2544,41 @@ export default {
     if (!data || typeof data !== "object") {
       throw new Error("任务恢复数据无效");
     }
+    const rawMediaType = data.mediaType;
+    let mediaType: "video" | "image";
+    if (rawMediaType === undefined || rawMediaType === "video") {
+      mediaType = "video";
+    } else if (rawMediaType === "image") {
+      mediaType = "image";
+    } else {
+      throw new Error(`任务恢复数据中的 mediaType 无效：${String(rawMediaType)}`);
+    }
+
     const taskId = typeof data.taskId === "string" ? data.taskId.trim() : "";
     if (!taskId) {
       throw new Error("任务恢复数据缺少有效的 taskId");
     }
     const apiKey = requireApiKey(this.config);
-    return await pollAndDownloadVideo(this, apiKey, taskId);
+
+    if (mediaType === "image" && Array.isArray(data.taskIds) && data.taskIds.length > 0) {
+      const taskIds: string[] = [];
+      for (const item of data.taskIds) {
+        if (typeof item !== "string" || !item.trim()) {
+          throw new Error("任务恢复数据中的 taskIds 无效");
+        }
+        taskIds.push(item.trim());
+      }
+      if (!taskIds.includes(taskId)) {
+        taskIds.push(taskId);
+      }
+      const results: MediaAsset[] = [];
+      for (const id of taskIds) {
+        const assets = await pollAndDownloadTask(this, apiKey, id, "image");
+        results.push(...assets);
+      }
+      return results;
+    }
+
+    return await pollAndDownloadTask(this, apiKey, taskId, mediaType);
   },
 };
