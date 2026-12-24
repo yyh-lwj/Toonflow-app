@@ -50,23 +50,14 @@ interface ProviderPriceReference {
 }
 
 type ProviderPriceRequest =
-  | {
+  | ({
       type: "video";
-      model: string;
-      prompt: string;
-      mode?: VideoMode;
       images?: ProviderPriceReference[];
       videos?: ProviderPriceReference[];
       audios?: ProviderPriceReference[];
       firstFrame?: ProviderPriceReference;
       lastFrame?: ProviderPriceReference;
-      duration?: number;
-      ratio?: string;
-      resolution?: string;
-      generateAudio?: boolean;
-      watermark?: boolean;
-      other?: Record<string, unknown>;
-    }
+    } & Omit<VideoRequest, "images" | "videos" | "audios" | "firstFrame" | "lastFrame">)
   | {
       type: "image" | "audio";
       model: string;
@@ -98,7 +89,7 @@ interface ProviderContext {
   saveTaskData?: (data: ProviderTaskData) => Promise<void>;
   tool: {
     fetch: typeof globalThis.fetch;
-    hash(value: string): bigint;
+    hash(value: string): number | bigint;
     errorMessage(value: unknown): string;
   };
 }
@@ -527,8 +518,12 @@ function parseCatalogPricing(item: Record<string, unknown>, resolutions: string[
       return { type: "per_second", rates };
     }
     if (typeof rule.unitCredits === "number" && Number.isFinite(rule.unitCredits)) {
-      for (const res of resolutions) {
-        rates[res] = rule.unitCredits;
+      if (resolutions.length > 0) {
+        for (const res of resolutions) {
+          rates[res] = rule.unitCredits;
+        }
+      } else {
+        rates.default = rule.unitCredits;
       }
       if (Object.keys(rates).length > 0) {
         return { type: "per_second", rates };
@@ -743,9 +738,71 @@ function estimateLocalCredits(
     const value = lookupRate(spec.pricing.rates, resolution);
     return value ?? null;
   }
-  if (spec.pricing.type === "per_second" && resolution && typeof duration === "number") {
-    const perSec = lookupRate(spec.pricing.rates, resolution);
+  if (spec.pricing.type === "per_second" && typeof duration === "number") {
+    const perSec =
+      (resolution ? lookupRate(spec.pricing.rates, resolution) : undefined) ??
+      lookupRate(spec.pricing.rates, "default");
     return perSec !== undefined ? perSec * duration : null;
+  }
+  return null;
+}
+
+function formatPriceTips(parts: string[]): string {
+  const unique: string[] = [];
+  for (const part of parts) {
+    const text = part.trim();
+    if (text && !unique.includes(text)) {
+      unique.push(text);
+    }
+  }
+  return unique.join("；");
+}
+
+function estimateLocalFallback(
+  spec: ModelSpec,
+  duration?: number,
+  resolution?: string,
+): { price: string; totalAmount?: number; tierFallback?: boolean } | null {
+  const direct = estimateLocalCredits(spec, duration, resolution);
+  if (direct !== null) {
+    return { price: `${direct} 积分`, totalAmount: direct };
+  }
+  if (spec.pricing.type === "per_resolution") {
+    const entries = Object.entries(spec.pricing.rates).filter(
+      ([, v]) => typeof v === "number" && Number.isFinite(v),
+    );
+    if (entries.length === 1) {
+      return { price: `${entries[0][1]} 积分`, totalAmount: entries[0][1] };
+    }
+    if (entries.length > 1) {
+      return {
+        price: entries.map(([res, credits]) => `${res} ${credits} 积分`).join(" / "),
+        tierFallback: true,
+      };
+    }
+  }
+  if (spec.pricing.type === "per_second") {
+    const entries = Object.entries(spec.pricing.rates).filter(
+      ([, v]) => typeof v === "number" && Number.isFinite(v),
+    );
+    const effectiveDur = duration ?? (spec.defaultDuration || spec.durations[0]);
+    if (typeof effectiveDur === "number" && Number.isFinite(effectiveDur) && effectiveDur > 0) {
+      if (entries.length === 1) {
+        const total = entries[0][1] * effectiveDur;
+        return { price: `${total} 积分`, totalAmount: total };
+      }
+      if (entries.length > 1) {
+        return {
+          price: entries.map(([res, rate]) => `${res} ${rate * effectiveDur} 积分`).join(" / "),
+          tierFallback: true,
+        };
+      }
+    } else if (entries.length > 0) {
+      return {
+        price: entries.map(([res, rate]) => `${res} ${rate} 积分/秒`).join(" / "),
+        tierFallback: true,
+      };
+    }
   }
   return null;
 }
@@ -1151,7 +1208,7 @@ async function pollAndDownloadVideo(
 export default {
   id: "chengfengdu",
   label: "乘风渡AI",
-  version: "2.6.8",
+  version: "2.6.9",
   apiUrl: "https://chengfengdu.icu",
   modelsUrl: "https://chengfengdu.icu/public/api-catalog",
   transformModels(this: ProviderContext, payload: unknown) {
@@ -1232,7 +1289,7 @@ export default {
     return { data: models };
   },
   readme:
-    "乘风渡AI 开放 API v1 视频生成供应商。\n\n- 获取密钥：登录 https://chengfengdu.icu/developers 在控制台自助创建 `cfd_live_...` 格式的 API Key。\n- 模型列表：内置 24 款 Seedance (SD) 系列视频模型作初始列表，已补齐时长、分辨率、比例与参考图模式；通过「获取模型」按钮拉取平台当前全部在架视频模型并整体替换列表，下架模型自动删除；对新拉取的视频模型会自动读取平台实时能力规格进行校验与调用。\n- 支持能力：文生视频、单图生视频与多图参考生视频，支持积分余额查询、实时报价、异步任务恢复与鉴权 MP4 下载。\n- 注意事项：当前开放 API 暂未提供图片、音频生成以及参考视频、参考音频与独立尾帧字段；平台生成的成品默认保留 24 小时，任务完成后会自动下载回本地保存。",
+    "乘风渡AI 开放 API v1 视频生成供应商（更新日期：2026-12-25）。\n\n- 获取密钥：登录 https://chengfengdu.icu/developers 在控制台自助创建 `cfd_live_...` 格式的 API Key。\n- 模型列表：内置 24 款 Seedance (SD) 系列视频模型作初始列表，已补齐时长、分辨率、比例与参考图模式；通过「获取模型」按钮拉取平台当前全部在架视频模型并整体替换列表，下架模型自动删除；对新拉取的视频模型会自动读取平台实时能力规格进行校验与调用。\n- 支持能力：文生视频、单图生视频与多图参考生视频，支持积分余额查询、实时报价（未填提示词或未添加参考图时亦可预估，quote 接口不可用时自动回退本地估价）、异步任务恢复与鉴权 MP4 下载。\n- 注意事项：当前开放 API 暂未提供图片、音频生成以及参考视频、参考音频与独立尾帧字段；平台生成的成品默认保留 24 小时，任务完成后会自动下载回本地保存。",
   rules: [
     {
       type: "input",
@@ -1533,43 +1590,145 @@ export default {
     if (request.type !== "video") {
       return null;
     }
-    if (request.lastFrame || request.videos?.length || request.audios?.length || request.generateAudio === true || request.watermark === true) {
+    const modelId = request.model?.trim();
+    if (!modelId) {
       return null;
     }
-    if (request.other && Object.keys(request.other).some(k => request.other?.[k] !== undefined)) return null;
-    if (request.mode && request.mode !== "text" && request.mode !== "singleImage" && !Array.isArray(request.mode)) return null;
-    if (!request.prompt?.trim()) return null;
 
     const apiKey = this.config?.apiKey?.trim().replace(/^Bearer\s+/i, "");
-    let resolved: ReturnType<typeof applySpecConstraints>;
+    let spec: ModelSpec;
     try {
-      const spec = await getModelSpec(this, request.model, apiKey);
-      resolved = applySpecConstraints(
-        spec,
-        request.duration,
-        request.resolution,
-        request.ratio,
-      );
-      const count = (request.firstFrame ? 1 : 0) + (request.images?.length ?? 0);
-      if (count > spec.maxImages || (request.mode === "singleImage" && count !== 1) ||
-          (request.mode === "text" && count > 0) || (Array.isArray(request.mode) && count === 0) ||
-          (spec.maxPrompt > 0 && request.prompt.trim().length > spec.maxPrompt)) return null;
+      spec = await getModelSpec(this, modelId, apiKey);
     } catch {
       this.signal?.throwIfAborted();
       return null;
     }
 
+    const tipParts: string[] = [];
+
+    // 分辨率：缺省或不匹配时回退默认分辨率，不阻断报价
+    let resolution: string | undefined = spec.defaultResolution || spec.resolutions[0] || undefined;
+    const rawResolution = request.resolution?.trim();
+    let resolutionDefaulted = false;
+    if (rawResolution) {
+      if (spec.resolutions.length > 0) {
+        const matched = spec.resolutions.find(
+          (item) => item.toLowerCase() === rawResolution.toLowerCase(),
+        );
+        if (matched) {
+          resolution = matched;
+        } else {
+          tipParts.push(
+            `模型不支持分辨率 ${rawResolution}（可选 ${spec.resolutions.join("/")}），已按${resolution ? `默认 ${resolution}` : "可选档位"}估算`,
+          );
+        }
+      } else {
+        resolution = rawResolution;
+      }
+    } else if (resolution && spec.resolutions.length > 1 && spec.pricing.type !== "fixed") {
+      resolutionDefaulted = true;
+    }
+
+    // 时长：缺省或不匹配时回退默认时长，不阻断报价
+    const fallbackDuration =
+      spec.defaultDuration || (spec.durations.length > 0 ? spec.durations[0] : undefined);
+    let duration: number | undefined = fallbackDuration;
+    let durationDefaulted = false;
+    if (request.duration !== undefined) {
+      if (
+        Number.isInteger(request.duration) &&
+        (spec.durations.length === 0 || spec.durations.includes(request.duration))
+      ) {
+        duration = request.duration;
+      } else {
+        tipParts.push(
+          `模型不支持时长 ${String(request.duration)} 秒${duration !== undefined ? `，已按默认 ${duration} 秒估算` : ""}`,
+        );
+      }
+    } else if (
+      duration !== undefined &&
+      (spec.pricing.type === "per_second" ||
+        (spec.pricing.type === "unknown" && spec.durations.length > 1))
+    ) {
+      durationDefaulted = true;
+    }
+
+    // 比例：缺省或不匹配时回退默认比例，不阻断报价
+    let ratio: string | undefined = spec.ratios[0];
+    const rawRatio = request.ratio?.trim();
+    if (rawRatio) {
+      if (spec.ratios.length === 0 || spec.ratios.includes(rawRatio)) {
+        ratio = rawRatio;
+      } else {
+        tipParts.push(`模型不支持比例 ${rawRatio}（可选 ${spec.ratios.join("/")}），已按默认比例估算`);
+      }
+    }
+
+    // 提示词、模式、参考素材和附加参数均仅在 tips 中说明，不阻断估价
+    const promptText = typeof request.prompt === "string" ? request.prompt.trim() : "";
+    if (spec.maxPrompt > 0 && promptText.length > spec.maxPrompt) {
+      tipParts.push(`提示词超过上限（最多 ${spec.maxPrompt} 字符），生成前请精简`);
+    }
+    if (request.lastFrame) {
+      tipParts.push("当前平台不支持独立尾帧，未计入估价");
+    }
+    if (request.videos?.length) {
+      tipParts.push("当前平台不支持参考视频，未计入估价");
+    }
+    if (request.audios?.length) {
+      tipParts.push("当前平台不支持参考音频，未计入估价");
+    }
+    if (request.generateAudio === true) {
+      tipParts.push("音频生成开关未单独计入，以实际账单为准");
+    }
+    if (request.watermark === true) {
+      tipParts.push("平台无水印直出，不支持开启水印参数");
+    }
+    if (request.other && Object.keys(request.other).some((k) => request.other?.[k] !== undefined)) {
+      tipParts.push("额外参数未计入估价，以实际账单为准");
+    }
+
     const refCount = (request.firstFrame ? 1 : 0) + (request.images?.length ?? 0);
-    const apiMode = refCount > 0 ? "img2video" : "text2video";
+    if (
+      request.mode &&
+      request.mode !== "text" &&
+      request.mode !== "singleImage" &&
+      !Array.isArray(request.mode)
+    ) {
+      tipParts.push("当前平台暂不支持首尾帧模式，已按基础生成估算");
+    } else if (request.mode === "text" && refCount > 0) {
+      tipParts.push("文生视频模式生成时不支持参考图");
+    } else if (request.mode === "singleImage" && refCount > 1) {
+      tipParts.push(`单图模式生成时仅支持 1 张参考图（当前 ${refCount} 张）`);
+    }
+    if (refCount > spec.maxImages) {
+      tipParts.push(
+        spec.maxImages === 0
+          ? "该模型仅支持文生视频，生成时不支持参考图"
+          : `参考图超过上限（最多 ${spec.maxImages} 张），以下先按当前参数估算`,
+      );
+    }
+
+    if (durationDefaulted && duration !== undefined) {
+      tipParts.push(`未选时长，按默认 ${duration} 秒估算`);
+    }
+    if (resolutionDefaulted && resolution) {
+      tipParts.push(`未选分辨率，按默认 ${resolution} 估算`);
+    }
+
+    const wantsImg2Video =
+      spec.maxImages > 0 &&
+      (refCount > 0 || request.mode === "singleImage" || Array.isArray(request.mode));
+    const apiMode = wantsImg2Video ? "img2video" : "text2video";
 
     if (apiKey) {
       try {
         const quoteBody: Record<string, unknown> = {
-          model: request.model,
+          model: modelId,
           mode: apiMode,
-          ...(resolved.duration !== undefined ? { duration: resolved.duration } : {}),
-          ...(resolved.resolution !== undefined ? { resolution: resolved.resolution } : {}),
-          ...(resolved.ratio !== undefined ? { ratio: resolved.ratio } : {}),
+          ...(duration !== undefined ? { duration } : {}),
+          ...(resolution !== undefined ? { resolution } : {}),
+          ...(ratio !== undefined ? { ratio } : {}),
         };
         const response = await this.tool.fetch(`${BASE_URL}/v1/videos/quote`, {
           method: "POST",
@@ -1581,7 +1740,6 @@ export default {
           signal: createTimeoutSignal(QUERY_TIMEOUT_MS, this.signal),
         });
         const payload = await readResponsePayload(response);
-        if (response.status === 400 || response.status === 422) return null;
         if (response.ok && payload && typeof payload === "object") {
           const quote = payload as Record<string, unknown>;
           const credits =
@@ -1591,13 +1749,13 @@ export default {
                 ? quote.price_units
                 : NaN;
           if (Number.isFinite(credits)) {
-            const tips =
-              quote.sufficient === false && typeof quote.balance_credits === "number"
-                ? `当前可用积分不足（可用 ${quote.balance_credits} 积分）`
-                : "";
+            const quoteTips = [...tipParts];
+            if (quote.sufficient === false && typeof quote.balance_credits === "number") {
+              quoteTips.unshift(`当前可用积分不足（可用 ${quote.balance_credits} 积分）`);
+            }
             return {
               price: `${credits} 积分`,
-              tips,
+              tips: formatPriceTips(quoteTips),
               totalAmount: credits,
             };
           }
@@ -1607,18 +1765,23 @@ export default {
       }
     }
 
-    const estimated = estimateLocalCredits(
-      resolved.spec,
-      resolved.duration,
-      resolved.resolution,
-    );
-    if (estimated === null) {
+    const local = estimateLocalFallback(spec, duration, resolution);
+    if (!local) {
       return null;
     }
+    const fallbackTips = [...tipParts];
+    if (!apiKey) {
+      fallbackTips.unshift("配置 API Key 后可实时校验最新锁价与余额");
+    } else {
+      fallbackTips.unshift("实时报价暂不可用，以下为本地估算，以实际账单为准");
+    }
+    if (local.tierFallback) {
+      fallbackTips.push("请选择分辨率查看单档总价");
+    }
     return {
-      price: `${estimated} 积分`,
-      tips: apiKey ? "" : "配置 API Key 后可实时校验最新锁价与余额",
-      totalAmount: estimated,
+      price: local.price,
+      tips: formatPriceTips(fallbackTips),
+      ...(local.totalAmount !== undefined ? { totalAmount: local.totalAmount } : {}),
     };
   },
 

@@ -23,38 +23,35 @@ interface ProviderPrice {
 }
 
 interface ProviderPriceReference {
-  mimeType?: string;
-  sizeBytes?: number;
+  mimeType: string;
+  sizeBytes: number;
   width?: number;
   height?: number;
   duration?: number;
   frameRate?: number;
 }
 
-type ProviderPriceRequest = {
-  type: "image" | "video" | "audio";
-  model: string;
-  prompt?: string;
-  duration?: number;
-  ratio?: string;
-  resolution?: string;
-  images?: ProviderPriceReference[];
-  videos?: ProviderPriceReference[];
-  audios?: ProviderPriceReference[];
-  firstFrame?: ProviderPriceReference;
-  lastFrame?: ProviderPriceReference;
-  other?: Record<string, unknown>;
-  mode?: VideoMode;
-  generateAudio?: boolean;
-  watermark?: boolean;
-};
+type ProviderPriceRequest =
+  | ({
+      type: "video";
+      images?: ProviderPriceReference[];
+      videos?: ProviderPriceReference[];
+      audios?: ProviderPriceReference[];
+      firstFrame?: ProviderPriceReference;
+      lastFrame?: ProviderPriceReference;
+    } & Omit<VideoRequest, "images" | "videos" | "audios" | "firstFrame" | "lastFrame">)
+  | {
+      type: "image" | "audio";
+      model: string;
+      [key: string]: unknown;
+    };
 
 interface ProviderContext {
-  config: { apiKey?: string; onlySd?: boolean };
+  config: { apiKey?: string; balanceToken?: string; onlySd?: boolean };
   signal?: AbortSignal;
   saveTaskData?: (data: ProviderTaskData) => Promise<void>;
   tool: {
-    fetch: typeof fetch;
+    fetch: typeof globalThis.fetch;
     errorMessage(value: unknown): string;
   };
 }
@@ -771,6 +768,18 @@ const RULES = [
     validate: [{ required: true, message: "请填写云绘API密钥", trigger: "blur" }],
   },
   {
+    type: "input",
+    field: "balanceToken",
+    title: "余额只读令牌（可选，在 https://ai.yunhuiart.cn/balance-access/ 创建 yhbal_ 只读令牌）",
+    value: "",
+    props: {
+      type: "password",
+      showPassword: true,
+      autocomplete: "off",
+      placeholder: "可选：请输入 yhbal_ 开头的只读令牌",
+    },
+  },
+  {
     type: "switch",
     field: "onlySd",
     title: "只保留 SD 模型（开启后点「获取模型」，非 SD 模型会被一键删除）",
@@ -862,6 +871,43 @@ function refVideoSecondRates(item: RemotePricingItem | undefined): { basePrice: 
   const basePrice = Number(match[1]);
   const refPrice = Number(match[2]);
   return positivePrice(basePrice) && positivePrice(refPrice) ? { basePrice, refPrice } : null;
+}
+
+function simpleSecondExprRate(item: RemotePricingItem | undefined): number | null {
+  const expr = item?.billing_expr;
+  if (typeof expr !== "string" || expr.length > 512) return null;
+  const compact = expr.replace(/\s+/g, "");
+  const match =
+    /^(?:tier\("[^"]+",)?u\("seconds"\)\*(\d+(?:\.\d+)?)\)?$/.exec(compact) ??
+    /^(?:tier\("[^"]+",)?(\d+(?:\.\d+)?)\*u\("seconds"\)\)?$/.exec(compact);
+  if (!match) return null;
+  const price = Number(match[1]);
+  return positivePrice(price) ? price : null;
+}
+
+function lookupByResolution(byResolution: Record<string, number>, resolution: string): number | undefined {
+  const exact = byResolution[resolution];
+  if (positivePrice(exact)) return exact;
+  const lower = resolution.toLowerCase();
+  for (const [k, v] of Object.entries(byResolution)) {
+    if (k.toLowerCase() === lower && positivePrice(v)) return v;
+  }
+  return undefined;
+}
+
+function formatDurationRange(ds: number[]): string {
+  if (!ds.length) return "";
+  const isContiguous = ds.every((val, idx) => idx === 0 || val === ds[idx - 1] + 1);
+  return ds.length === 1 ? String(ds[0]) : isContiguous ? ds[0] + "–" + ds[ds.length - 1] : ds.join("、");
+}
+
+function joinPriceTips(parts: string[]): string {
+  const unique: string[] = [];
+  for (const part of parts) {
+    const text = part.trim();
+    if (text && !unique.includes(text)) unique.push(text);
+  }
+  return unique.join(" ");
 }
 
 function quote(rate: Rate, seconds: number, backup: boolean): ProviderPrice {
@@ -1306,7 +1352,7 @@ async function pollAndDownloadVideo(ctx: ProviderContext, apiKey: string, taskId
 export default {
   id: "yunhuiApi",
   label: "云绘API",
-  version: "3.1.6",
+  version: "3.1.7",
   apiUrl: "https://ai.yunhuiart.cn",
   modelsUrl: "https://ai.yunhuiart.cn/v1/models?type=video",
 
@@ -1341,136 +1387,269 @@ export default {
     }
     return { data };
   },
-  readme: "已内置 35 款视频模型规格（公开广场在售 36 款，未内置型号由广场接口动态解析；更新日期：2026-12-24），支持在 Toonflow 中点击「获取模型」拉取当前密钥可用名单与广场在售名单交集。\n- 请在配置中填写云绘 API Key。人民币估价优先读取广场实时价并缓存 5 分钟，失败时使用内置备用价并标注；实际扣费以账号账单为准。\n- 支持通过「获取模型」同步账号可见模型；价格接口故障时按 Key 可用名单降级，但无内置规格的新模型不会写入配置。若拉到已收录规格外的新模型，生成视频时会先拦下并提醒运行更新小工具。\n- BT-kling-4.5-按秒 仅支持文字、首帧或首尾帧（最多 2 张图）；480p 选择 3–9 秒将原样提交，上游可能拒绝。\n- 特价-Kling-4.5-480p 仅支持文字、首帧或首尾帧（最多 2 张图），提示词最多 12000 字符。\n- pw-Kling 4.5（ID 含空格）支持文生、1 张首帧、2 张首尾帧及 3–10 张全能参考，提示词最多 20000 字符，请通过参考图传入。\n- Jo-vidu-q4-nopeak 参考素材合计最多 18 份；VA-seedance-2.6flash 参考素材合计最多 20 份。\n- X-muse-2.0 参考素材合计最多 30 份，提示词最多 25000 字符。\n- 官渠-seedance-2.6-720 支持首尾帧（请通过参考图传入）、最多 30 张图与 10 段音频，不支持参考视频，提示词最多 10000 字符。\n- PW-muse-video-2 与 mi-seedance2.5-1080p 省略比例时交由平台决定。\n- 满参-seedance-2.6-720p 默认比例为 auto，混合素材最多 30 项。\n- 按秒-seedance-2.6 若附带参考视频，实测总时长四舍五入后与生成秒数相加计费（取整须为正数且取整前不超生成时长）；估价缺少参考视频时长时仅显示起步价。\n- 特价福利-happywan-按秒 参考素材合计最多 60 份，提示词最多 25000 字符；若附带参考视频，参考视频时长合计向上取整到秒按同档秒价另收，估价缺少参考视频时长时仅显示起步价。\n- mi-seedance2.5-1080p 有参考视频时按另一档单价计费。\n- 上新-magi-2-1080p 参考音频需搭配图片且合计不超过 30 秒。\n- pw-pixverse-v7 按专项文档与广场计费不支持参考视频，每段参考音频须为 3–30 秒。\n- 官转-happywan-按秒 支持 4–45 秒。\n- AA-seedance-2.5 至少需提供一项图片、视频或音频参考，不支持纯文本模式。\n- wt-seedance-2.5-720 音视频参考合计最多 10 项，所有素材合计最多 30 项。\n- 素材上传与任务恢复沿用云绘 R2 接口及原任务编号恢复机制。",
+  readme: "已内置 35 款视频模型规格（公开广场在售 36 款，未内置型号由广场接口动态解析；更新日期：2026-12-25），支持在 Toonflow 中点击「获取模型」拉取当前密钥可用名单与广场在售名单交集。\n- 请在配置中填写云绘 API Key。人民币估价优先读取广场实时价并缓存 5 分钟，失败时使用内置备用价并标注；未填提示词或尚未添加参考素材时亦可预估价格，实际扣费以账号账单为准。\n- 账户余额查询：请在配置中可选填写「余额只读令牌」（登录 https://ai.yunhuiart.cn/balance-access/ 创建 yhbal_ 开头的只读令牌），余额数值与站内显示一致（单位：元）；不填不影响生成，仅查询余额时会提示填写。\n- 支持通过「获取模型」同步账号可见模型；价格接口故障时按 Key 可用名单降级，但无内置规格的新模型不会写入配置。若拉到已收录规格外的新模型，生成视频时会先拦下并提醒运行更新小工具。\n- BT-kling-4.5-按秒 仅支持文字、首帧或首尾帧（最多 2 张图）；480p 选择 3–9 秒将原样提交，上游可能拒绝。\n- 特价-Kling-4.5-480p 仅支持文字、首帧或首尾帧（最多 2 张图），提示词最多 12000 字符。\n- pw-Kling 4.5（ID 含空格）支持文生、1 张首帧、2 张首尾帧及 3–10 张全能参考，提示词最多 20000 字符，请通过参考图传入。\n- Jo-vidu-q4-nopeak 参考素材合计最多 18 份；VA-seedance-2.6flash 参考素材合计最多 20 份。\n- X-muse-2.0 参考素材合计最多 30 份，提示词最多 25000 字符。\n- 官渠-seedance-2.6-720 支持首尾帧（请通过参考图传入）、最多 30 张图与 10 段音频，不支持参考视频，提示词最多 10000 字符。\n- PW-muse-video-2 与 mi-seedance2.5-1080p 省略比例时交由平台决定。\n- 满参-seedance-2.6-720p 默认比例为 auto，混合素材最多 30 项。\n- 按秒-seedance-2.6 若附带参考视频，实测总时长四舍五入后与生成秒数相加计费（取整须为正数且取整前不超生成时长）；估价缺少参考视频时长时仅显示起步价。\n- 特价福利-happywan-按秒 参考素材合计最多 60 份，提示词最多 25000 字符；若附带参考视频，参考视频时长合计向上取整到秒按同档秒价另收，估价缺少参考视频时长时仅显示起步价。\n- mi-seedance2.5-1080p 有参考视频时按另一档单价计费。\n- 上新-magi-2-1080p 参考音频需搭配图片且合计不超过 30 秒。\n- pw-pixverse-v7 按专项文档与广场计费不支持参考视频，每段参考音频须为 3–30 秒。\n- 官转-happywan-按秒 支持 4–45 秒。\n- AA-seedance-2.5 至少需提供一项图片、视频或音频参考，不支持纯文本模式。\n- wt-seedance-2.5-720 音视频参考合计最多 10 项，所有素材合计最多 30 项。\n- 素材上传与任务恢复沿用云绘 R2 接口及原任务编号恢复机制。",
   rules: RULES,
   models: [],
 
-  // 余额：/api/usage/token/ 返回原始 quota，按 /api/status 的 quota_per_unit 换算成元。
+  // 余额：使用只读令牌（yhbal_）查询账户余额，数值与站内显示一致（单位：元）。
   async getBalance(this: ProviderContext): Promise<ProviderBalance> {
     this.signal?.throwIfAborted();
-    const apiKey = this.config.apiKey?.trim().replace(/^Bearer\s+/i, "");
-    if (!apiKey) throw new Error("请先填写云绘 API Key");
-    const headers = { Authorization: `Bearer ${apiKey}` };
-    const [usageRes, statusRes] = await Promise.all([
-      this.tool.fetch(`${BASE_URL}/api/usage/token/`, { method: "GET", headers, signal: createSignal(this.signal, PRICING_TIMEOUT_MS) }),
-      this.tool.fetch(`${BASE_URL}/api/status`, { method: "GET", signal: createSignal(this.signal, PRICING_TIMEOUT_MS) }).catch(() => null),
-    ]);
-    const usage = (await usageRes.json().catch(() => null)) as { data?: Record<string, unknown> } | null;
-    if (!usageRes.ok || !usage?.data) throw new Error(`查询余额失败（HTTP ${usageRes.status}）`);
-    const status = statusRes?.ok ? (await statusRes.json().catch(() => null)) as { data?: Record<string, unknown> } | null : null;
-    const quotaPerUnit = typeof status?.data?.quota_per_unit === "number" && status.data.quota_per_unit > 0
-      ? status.data.quota_per_unit : 500000;
-    const exchange = status?.data?.quota_display_type === "CNY" && typeof status.data.usd_exchange_rate === "number"
-      ? status.data.usd_exchange_rate : 1;
-    const toYuan = (quota: unknown) => typeof quota === "number" && Number.isFinite(quota)
-      ? Math.round(quota / quotaPerUnit * exchange * 10000) / 10000 : NaN;
-    const data = usage.data;
-    if (data.unlimited_quota === true) {
-      // Key 不限额时 total_available 不是账户余额，改读兼容账单接口的剩余额度。
-      const [subRes, billRes] = await Promise.all([
-        this.tool.fetch(`${BASE_URL}/v1/dashboard/billing/subscription`, { method: "GET", headers, signal: createSignal(this.signal, PRICING_TIMEOUT_MS) }).catch(() => null),
-        this.tool.fetch(`${BASE_URL}/v1/dashboard/billing/usage`, { method: "GET", headers, signal: createSignal(this.signal, PRICING_TIMEOUT_MS) }).catch(() => null),
-      ]);
-      const sub = subRes?.ok ? await subRes.json().catch(() => null) as { hard_limit_usd?: number } | null : null;
-      const bill = billRes?.ok ? await billRes.json().catch(() => null) as { total_usage?: number } | null : null;
-      if (typeof sub?.hard_limit_usd === "number" && sub.hard_limit_usd < 100000000) {
-        const used = typeof bill?.total_usage === "number" ? bill.total_usage / 100 : 0;
-        return { balance: Math.max(0, Math.round((sub.hard_limit_usd - used) * 10000) / 10000), unit: "元", keyBalance: null };
-      }
-      throw new Error("当前 Key 为不限额，无法从 Key 额度读出账户余额，请在云绘后台查看");
+    const balanceToken = this.config.balanceToken?.trim().replace(/^Bearer\s+/i, "");
+    if (!balanceToken) {
+      throw new Error(
+        "请先在云绘供应商设置中填写「余额只读令牌」（可在 https://ai.yunhuiart.cn/balance-access/ 创建 yhbal_ 只读令牌）",
+      );
     }
-    const balance = toYuan(data.total_available);
-    if (!Number.isFinite(balance)) throw new Error("余额接口未返回有效的 total_available 数值");
-    const totalConsumption = toYuan(data.total_used);
-    const totalRecharge = toYuan(data.total_granted);
+    const res = await this.tool.fetch(`${BASE_URL}/api/account/balance`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${balanceToken}` },
+      signal: createSignal(this.signal, PRICING_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      const detail = await readErrorDetail(this, res);
+      const extra = detail && detail !== `HTTP ${res.status}` ? `：${detail}` : "";
+      if (res.status === 401) {
+        throw new Error(
+          `余额只读令牌无效、已过期或已撤销，请前往 https://ai.yunhuiart.cn/balance-access/ 检查或重新创建 yhbal_ 令牌（HTTP 401）${extra}`,
+        );
+      }
+      if (res.status === 405) {
+        throw new Error(`余额查询接口请求方式不受支持（HTTP 405）${extra}`);
+      }
+      if (res.status === 503) {
+        throw new Error(`云绘余额查询服务暂时不可用或正在维护中，请稍后重试（HTTP 503）${extra}`);
+      }
+      throw new Error(`查询账户余额失败（HTTP ${res.status}）${extra}`);
+    }
+    const json = (await res.json().catch(() => null)) as {
+      success?: boolean;
+      data?: Record<string, unknown>;
+      message?: unknown;
+    } | null;
+    if (!json || json.success === false || !json.data || typeof json.data !== "object") {
+      const reason = json ? this.tool.errorMessage(json) : "";
+      throw new Error(reason ? `查询账户余额失败：${reason}` : "余额接口返回格式异常");
+    }
+    const rawBalance = json.data.balance;
+    const balance =
+      typeof rawBalance === "number"
+        ? rawBalance
+        : typeof rawBalance === "string" && rawBalance.trim() !== ""
+          ? Number(rawBalance.trim())
+          : NaN;
+    if (!Number.isFinite(balance)) {
+      throw new Error("余额接口未返回有效的账户余额数值");
+    }
     return {
-      balance, unit: "元",
-      ...(Number.isFinite(totalConsumption) ? { totalConsumption } : {}),
-      ...(Number.isFinite(totalRecharge) ? { totalRecharge } : {}),
+      balance,
+      unit: "元",
     };
   },
 
   async getPrice(this: ProviderContext, request: ProviderPriceRequest): Promise<ProviderPrice | null> {
     this.signal?.throwIfAborted();
     if (request.type !== "video") return null;
-    let selection: ReturnType<typeof resolveVideo>;
-    try {
-      selection = await resolveVideoAsync(this, request);
-    } catch {
-      this.signal?.throwIfAborted();
-      return null;
-    }
-    const { model, spec, seconds, resolution } = selection;
-    if (request.watermark === true || request.generateAudio === true ||
-        (request.other && Object.keys(request.other).some(k => request.other?.[k] !== undefined))) return null;
-    if (!request.prompt?.trim()) return null;
-    if (!resolution && (spec.audioDurationRange || spec.maxSeconds)) return null;
-    if (spec.promptMaxChars !== undefined && Array.from(request.prompt).length > spec.promptMaxChars) return null;
-    const isKling = spec.klingMode === "startEndOnly";
-    if (request.mode && !Array.isArray(request.mode) && !["text", "singleImage", ...(isKling ? ["startEndRequired"] : [])].includes(request.mode)) return null;
-    const imageCount = (request.images?.length ?? 0) + Number(!!request.firstFrame) + Number(!!request.lastFrame);
-    const videoCount = request.videos?.length ?? 0;
-    const audioCount = request.audios?.length ?? 0;
-    if (request.lastFrame && (!isKling || !request.firstFrame || (request.images?.length ?? 0) > 0)) return null;
-    if (isKling && request.firstFrame && imageCount !== 1 && imageCount !== 2) return null;
-    if (request.mode === "startEndRequired" && imageCount !== 2) return null;
-    if (request.mode === "singleImage" && imageCount !== 1) return null;
-    if (request.mode === "text" && imageCount > 0) return null;
-    if (Array.isArray(request.mode) && !spec.requiresAnyReference && imageCount === 0) return null;
-    if (imageCount > spec.maxImages || videoCount > spec.maxVideos || audioCount > spec.maxAudios ||
-        (videoCount > 0 && spec.maxVideos === 0) || (audioCount > 0 && spec.maxAudios === 0) ||
-        (spec.maxAudioVideoAssets !== undefined && videoCount + audioCount > spec.maxAudioVideoAssets) ||
-        (spec.maxTotalAssets !== undefined && imageCount + videoCount + audioCount > spec.maxTotalAssets)) return null;
-    if (spec.requiresImageWithAudio && audioCount > 0 && imageCount === 0) return null;
-    if (spec.requiresAnyReference && (request.mode === "text" || imageCount + videoCount + audioCount === 0)) return null;
-    if (spec.audioDurationRange && request.audios?.some(a => a.duration !== undefined &&
-        (!Number.isFinite(a.duration) || a.duration < spec.audioDurationRange![0] || a.duration > spec.audioDurationRange![1]))) {
-      return null;
-    }
+    const model = request.model?.trim();
+    if (!model) return null;
+
     const remoteMap = await fetchRemotePricingMap(this);
     this.signal?.throwIfAborted();
     const item = remoteMap?.get(model);
-    let fallback = FALLBACK_PRICING[model];
-    if (!fallback) {
-      // 新模型没有内置备用价时，用广场公开价估算。
-      const rows = (item?.resolution_prices ?? []).filter(r => positivePrice(r.price));
+
+    const hasBuiltInSpec = Object.hasOwn(MODEL_SPECS, model);
+    const spec: ModelSpec | null = hasBuiltInSpec
+      ? MODEL_SPECS[model]
+      : item
+        ? parseDynamicSpec(item)
+        : null;
+    if (!spec) return null;
+
+    let fallback: FallbackPricingEntry | undefined = Object.hasOwn(FALLBACK_PRICING, model)
+      ? FALLBACK_PRICING[model]
+      : undefined;
+    if (!fallback && item) {
+      // 新模型没有内置备用价时，从广场公开价推导。
+      const rows = (item.resolution_prices ?? []).filter(r => positivePrice(r.price));
       if (rows.length) {
         const byResolution: Record<string, number> = {};
-        for (const r of rows) if (r.resolution && r.resolution !== "base") byResolution[r.resolution] = r.price!;
-        const base = rows.find(r => r.resolution === "base") ?? rows[0];
+        for (const r of rows) {
+          const norm = typeof r.resolution === "string" ? normalizeResolution(r.resolution) : undefined;
+          if (norm && norm.toLowerCase() !== "base") byResolution[norm] = r.price!;
+        }
+        const base = rows.find(r => r.resolution?.trim().toLowerCase() === "base") ?? rows[0];
+        const unit = base.unit?.toLowerCase() === "second" ? "second" : "request";
         fallback = Object.keys(byResolution).length
-          ? { unit: base.unit === "second" ? "second" : "request", byResolution }
-          : { unit: base.unit === "second" ? "second" : "request", price: base.price! };
-      } else if (item && positivePrice(item.model_price)) {
-        fallback = { unit: /seconds/.test(item.billing_expr ?? "") ? "second" : "request", price: item.model_price };
-      } else return null;
+          ? { unit, byResolution }
+          : { unit, price: base.price! };
+      } else {
+        const exprRef = refVideoSecondRates(item);
+        const exprSec = simpleSecondExprRate(item);
+        if (exprRef) {
+          fallback = { unit: "second", price: exprRef.basePrice, refVideoSecondPrice: exprRef.refPrice };
+        } else if (exprSec !== null) {
+          fallback = { unit: "second", price: exprSec };
+        } else if (positivePrice(item.model_price)) {
+          fallback = { unit: /seconds/.test(item.billing_expr ?? "") ? "second" : "request", price: item.model_price };
+        }
+      }
     }
-    const estimates: ProviderPrice[] = [];
-    const options = resolution ? [resolution] : spec.resolutions.filter(size =>
-      !spec.maxSeconds || spec.maxSeconds[size] === undefined || seconds <= spec.maxSeconds[size]);
-    const hasVideo = !!request.videos?.length;
-    const images = (request.images?.length ?? 0) + Number(!!request.firstFrame) + Number(!!request.lastFrame);
-    if (!options.length) return null;
+    if (!fallback) return null;
+
+    const extraTips: string[] = [];
+
+    // 时长：缺省或不合法时回退模型默认，不阻断报价
+    const defaultSeconds = spec.defaultDuration ?? (spec.durations.includes(5) ? 5 : spec.durations[0]);
+    let seconds = defaultSeconds;
+    let durationDefaulted = false;
+    if (request.duration !== undefined) {
+      if (Number.isInteger(request.duration) && (!spec.durations.length || spec.durations.includes(request.duration))) {
+        seconds = request.duration;
+      } else {
+        extraTips.push(
+          `模型仅支持 ${formatDurationRange(spec.durations)} 秒整数时长，已按默认 ${seconds} 秒估算。`,
+        );
+      }
+    } else {
+      durationDefaulted = true;
+    }
+
+    // 分辨率：缺省时优先模型默认，无默认则逐档列价；不合法时回退默认或逐档列价
+    const requestedRes = normalizeResolution(request.resolution);
+    let resolution: string | undefined = spec.defaultResolution;
+    let resolutionDefaulted = false;
+    if (requestedRes) {
+      const matchedRes = spec.resolutions.find(r => r.toLowerCase() === requestedRes.toLowerCase());
+      if (matchedRes) {
+        resolution = matchedRes;
+      } else if (!spec.resolutions.length) {
+        resolution = requestedRes;
+      } else {
+        extraTips.push(
+          `模型仅支持分辨率 ${spec.resolutions.join(" / ")}，以下按${resolution ? `默认 ${resolution}` : "可选档位"}估算。`,
+        );
+      }
+    } else if (resolution && spec.resolutions.length > 1) {
+      resolutionDefaulted = true;
+    }
+
+    if (spec.maxSeconds && resolution && spec.maxSeconds[resolution] !== undefined && seconds > spec.maxSeconds[resolution]) {
+      const limit = spec.maxSeconds[resolution];
+      extraTips.push(`${model} 在 ${resolution} 下最长 ${limit} 秒，以下按 ${limit} 秒估算。`);
+      seconds = limit;
+      durationDefaulted = false;
+    }
+
+    const requestedRatio = request.ratio?.trim();
+    if (requestedRatio && spec.ratios.length && !spec.ratios.includes(requestedRatio)) {
+      extraTips.push(`模型可选画面比例为 ${spec.ratios.join("、")}。`);
+    }
+
+    // 附加参数、提示词超长、模式/参考素材校验均仅作 tips 提醒，不阻断报价
+    if (request.generateAudio === true) {
+      extraTips.push("云绘此接口无单独音频生成开关，音频参数未计入估价。");
+    }
+    if (request.watermark === true) {
+      extraTips.push("云绘此接口无单独水印开关，水印参数未计入估价。");
+    }
+    if (request.other && Object.keys(request.other).some(k => request.other?.[k] !== undefined)) {
+      extraTips.push("额外参数未计入估价，以实际账单为准。");
+    }
+    const promptText = typeof request.prompt === "string" ? request.prompt.trim() : "";
+    if (spec.promptMaxChars !== undefined && Array.from(promptText).length > spec.promptMaxChars) {
+      extraTips.push(`提示词超过上限（最多 ${spec.promptMaxChars} 字符），生成前请精简。`);
+    }
+
+    const isKling = spec.klingMode === "startEndOnly";
+    const imageCount = (request.images?.length ?? 0) + Number(!!request.firstFrame) + Number(!!request.lastFrame);
+    const videoCount = request.videos?.length ?? 0;
+    const audioCount = request.audios?.length ?? 0;
+
+    if (request.mode && !Array.isArray(request.mode) && !["text", "singleImage", ...(isKling ? ["startEndRequired"] : [])].includes(request.mode)) {
+      extraTips.push("当前模型不支持独立首尾帧模式，以下按基础参数估算。");
+    }
+    if (request.lastFrame) {
+      if (!isKling) {
+        extraTips.push("当前模型不支持独立尾帧，生成时请改用参考图传入。");
+      } else if (!request.firstFrame || (request.images?.length ?? 0) > 0) {
+        extraTips.push("首尾帧模式需同时提供首帧且勿与参考图混用。");
+      }
+    }
+    if (request.mode === "text" && imageCount > 0) {
+      extraTips.push("文生视频模式生成时不支持参考图。");
+    } else if (request.mode === "singleImage" && imageCount > 1) {
+      extraTips.push("单图模式生成时仅支持 1 张图片。");
+    } else if (request.mode === "startEndRequired" && imageCount > 2) {
+      extraTips.push("首尾帧模式生成时仅支持 2 张图片。");
+    }
+    if (imageCount > spec.maxImages) {
+      extraTips.push(`参考图片超过上限（最多 ${spec.maxImages} 张），以下先按当前参数估算。`);
+    }
+    if (videoCount > spec.maxVideos) {
+      extraTips.push(
+        spec.maxVideos === 0
+          ? "该模型不支持参考视频，生成前请移除参考视频。"
+          : `参考视频超过上限（最多 ${spec.maxVideos} 段），以下先按当前参数估算。`,
+      );
+    }
+    if (audioCount > spec.maxAudios) {
+      extraTips.push(
+        spec.maxAudios === 0
+          ? "该模型不支持参考音频，生成前请移除参考音频。"
+          : `参考音频超过上限（最多 ${spec.maxAudios} 段），以下先按当前参数估算。`,
+      );
+    }
+    if (spec.maxAudioVideoAssets !== undefined && videoCount + audioCount > spec.maxAudioVideoAssets) {
+      extraTips.push(`参考音视频合计超过上限（最多 ${spec.maxAudioVideoAssets} 项）。`);
+    }
+    if (spec.maxTotalAssets !== undefined && imageCount + videoCount + audioCount > spec.maxTotalAssets) {
+      extraTips.push(`参考素材合计超过上限（最多 ${spec.maxTotalAssets} 份）。`);
+    }
+    if (spec.requiresImageWithAudio && audioCount > 0 && imageCount === 0) {
+      extraTips.push("参考音频需搭配图片使用。");
+    }
+    if (spec.audioDurationRange && request.audios?.some(a => a.duration !== undefined &&
+        (!Number.isFinite(a.duration) || a.duration < spec.audioDurationRange![0] || a.duration > spec.audioDurationRange![1]))) {
+      extraTips.push(`每段参考音频须为 ${spec.audioDurationRange[0]}–${spec.audioDurationRange[1]} 秒。`);
+    }
+
+    const options = resolution ? [resolution] : (spec.resolutions.length ? spec.resolutions : ["base"]);
+    const hasVideo = videoCount > 0;
+    const pricedOptions: { size: string; estimate: ProviderPrice; usesSeconds: boolean }[] = [];
+
     for (const size of options) {
       let estimate: ProviderPrice;
+      let usesSeconds = false;
+      const effectiveSeconds =
+        spec.maxSeconds && spec.maxSeconds[size] !== undefined && seconds > spec.maxSeconds[size]
+          ? spec.maxSeconds[size]
+          : seconds;
+
       if (spec.refVideoBilled) {
+        usesSeconds = true;
         const remoteRef = refVideoSecondRates(item);
-        const fallbackBase = "price" in fallback ? fallback.price : fallback.byResolution[size];
+        const remoteTier = remoteRef ? null : getRemoteRate(item, size, fallback);
+        const remoteTierSec = remoteTier?.unit === "second" ? remoteTier.price : undefined;
+        const fallbackBase = "price" in fallback ? fallback.price : lookupByResolution(fallback.byResolution, size);
         const fallbackRef = fallback.refVideoSecondPrice ?? fallbackBase;
-        const basePrice = remoteRef?.basePrice ?? fallbackBase;
-        const refPrice = remoteRef?.refPrice ?? fallbackRef;
-        if (!positivePrice(basePrice) || !positivePrice(refPrice)) return null;
-        const suffix = (remoteRef ? "（广场公开价）" : "（内置备用价）") + "，实际扣费以账号账单为准。";
+        const basePrice = remoteRef?.basePrice ?? remoteTierSec ?? fallbackBase;
+        const refPrice = remoteRef?.refPrice ?? remoteTierSec ?? fallbackRef;
+        if (!positivePrice(basePrice) || !positivePrice(refPrice)) continue;
+        const isRemote = Boolean(remoteRef || remoteTierSec !== undefined);
+        const suffix = (isRemote ? "（广场公开价）" : "（内置备用价）") + "，实际扣费以账号账单为准。";
         if (!hasVideo) {
-          const totalAmount = roundAmount(basePrice * seconds);
-          estimate = { price: "¥" + totalAmount, totalAmount, tips: "¥" + basePrice + "/秒 × " + seconds + " 秒" + suffix };
+          const totalAmount = roundAmount(basePrice * effectiveSeconds);
+          estimate = {
+            price: "¥" + totalAmount,
+            totalAmount,
+            tips: "¥" + basePrice + "/秒 × " + effectiveSeconds + " 秒" + suffix,
+          };
         } else {
           const ceilRef = model === "特价福利-happywan-按秒";
           const roundLabel = ceilRef ? "向上取整" : "四舍五入";
           const refVideos = request.videos ?? [];
           const allKnown = refVideos.every(v => typeof v.duration === "number" && Number.isFinite(v.duration) && v.duration > 0);
+          const baseAmount = roundAmount(basePrice * effectiveSeconds);
           if (!allKnown) {
-            const baseAmount = roundAmount(basePrice * seconds);
             estimate = {
               price: "¥" + baseAmount + " 起（另计参考视频）",
               tips: "参考视频时长未知，服务器实测合计" + roundLabel + "后按 ¥" + refPrice + "/秒另计（取整须为正数且取整前不超生成时长）" + suffix,
@@ -1478,49 +1657,84 @@ export default {
           } else {
             const rawRefTotal = refVideos.reduce((sum, v) => sum + (v.duration ?? 0), 0);
             const roundedRef = ceilRef ? Math.ceil(rawRefTotal) : Math.round(rawRefTotal);
-            if (roundedRef <= 0 || rawRefTotal > seconds) {
+            if (roundedRef <= 0 || rawRefTotal > effectiveSeconds) {
               estimate = {
-                price: "参考视频时长超出限制",
-                tips: "参考视频合计取整须为正数，且取整前总时长不得超过生成时长（" + seconds + " 秒）。",
+                price: "¥" + baseAmount + " 起（参考视频时长超限）",
+                tips: "参考视频合计取整须为正数，且取整前总时长不得超过生成时长（" + effectiveSeconds + " 秒），以上为不含超限参考视频的起步估价" + suffix,
               };
             } else {
-              const totalAmount = roundAmount(basePrice * seconds + refPrice * roundedRef);
+              const totalAmount = roundAmount(basePrice * effectiveSeconds + refPrice * roundedRef);
               estimate = {
                 price: "¥" + totalAmount,
                 totalAmount,
-                tips: "¥" + basePrice + "/秒 × " + seconds + " 秒 + 参考视频 " + roundedRef + " 秒（实测 " + roundAmount(rawRefTotal) + " 秒" + (ceilRef ? "向上取整" : "取整") + "）× ¥" + refPrice + "/秒" + suffix,
+                tips: "¥" + basePrice + "/秒 × " + effectiveSeconds + " 秒 + 参考视频 " + roundedRef + " 秒（实测 " + roundAmount(rawRefTotal) + " 秒" + (ceilRef ? "向上取整" : "取整") + "）× ¥" + refPrice + "/秒" + suffix,
               };
             }
           }
         }
       } else {
         const remote = model === MI_HD ? miRate(item, hasVideo) : getRemoteRate(item, size, fallback);
-        const price = model === MI_HD && hasVideo ? fallback.withVideo
-          : "price" in fallback ? fallback.price : fallback.byResolution[size];
-        const rate = remote ?? (positivePrice(price) ? { price, unit: fallback.unit } : null);
-        if (!rate) return null;
-        estimate = quote(rate, seconds, !remote);
+        const fallbackPrice = model === MI_HD && hasVideo
+          ? fallback.withVideo
+          : "price" in fallback
+            ? fallback.price
+            : lookupByResolution(fallback.byResolution, size);
+        const rate = remote ?? (positivePrice(fallbackPrice) ? { price: fallbackPrice, unit: fallback.unit } : null);
+        if (!rate) continue;
+        usesSeconds = rate.unit === "second";
+        estimate = quote(rate, effectiveSeconds, !remote && hasBuiltInSpec);
         if (model === MI_HD) estimate.tips += hasVideo ? " 已按含参考视频的单价计算。" : " 添加参考视频会改变单价。";
       }
-      if (spec.klingMode === "startEndOnly" && images === 2) {
+
+      if (spec.klingMode === "startEndOnly" && imageCount === 2) {
         estimate.tips += " 两张图按先后顺序作为首帧和尾帧。";
       }
-      if (spec.requiresImageWithAudio && request.audios?.length) {
+      if (spec.requiresImageWithAudio && audioCount > 0) {
         estimate.tips += " 请同时提供图片，音频合计不超过 30 秒。";
       }
       if (spec.requiresAnyReference) {
         estimate.tips += " 需至少提供一项图片、视频或音频参考。";
       }
-      if (spec.audioDurationRange && request.audios?.length) {
+      if (spec.audioDurationRange && audioCount > 0) {
         estimate.tips += " 每段音频须为 " + spec.audioDurationRange[0] + "–" + spec.audioDurationRange[1] + " 秒，音频不另计费。";
       }
-      estimates.push(estimate);
+      pricedOptions.push({ size, estimate, usesSeconds });
     }
-    if (estimates.length === 1) return estimates[0];
+
+    if (!pricedOptions.length) return null;
+
+    const finalExtraTips = [...extraTips];
+    if (durationDefaulted && pricedOptions.some(p => p.usesSeconds)) {
+      finalExtraTips.unshift(`未选时长，按默认 ${seconds} 秒估算。`);
+    }
+    if (resolutionDefaulted && resolution && pricedOptions.length === 1) {
+      const hasMultiPrices =
+        ("byResolution" in fallback && new Set(Object.values(fallback.byResolution)).size > 1) ||
+        new Set((item?.resolution_prices ?? []).map(r => r.price).filter(positivePrice)).size > 1;
+      if (hasMultiPrices) {
+        finalExtraTips.unshift(`未选分辨率，按默认 ${resolution} 估算。`);
+      }
+    }
+
+    if (pricedOptions.length === 1) {
+      const only = pricedOptions[0].estimate;
+      return {
+        price: only.price,
+        ...(only.totalAmount !== undefined ? { totalAmount: only.totalAmount } : {}),
+        tips: joinPriceTips([only.tips, ...finalExtraTips]),
+      };
+    }
+
     // 尚未选定分辨率时逐档显示，不把某一档误作总价。
+    const tierTips = [
+      "请选择分辨率后查看该档总价。",
+      ...(pricedOptions.some(p => p.estimate.tips.includes("备用价")) ? ["含内置备用价。"] : []),
+      "实际扣费以账号账单为准。",
+      ...finalExtraTips,
+    ];
     return {
-      price: estimates.map((estimate, i) => options[i] + " " + estimate.price).join(" / "),
-      tips: "请选择分辨率后查看该档总价。" + (estimates.some(q => q.tips.includes("备用价")) ? "含内置备用价。" : "") + "实际扣费以账号账单为准。",
+      price: pricedOptions.map(p => p.size + " " + p.estimate.price).join(" / "),
+      tips: joinPriceTips(tierTips),
     };
   },
 
@@ -1543,7 +1757,7 @@ export default {
         && !(isKling && request.mode === "startEndRequired")) {
       throw new Error("当前模型不支持独立首尾帧，请使用参考图片模式");
     }
-    if (request.other && Object.keys(request.other).length > 0) throw new Error("此供应商不支持额外的自定义生成参数");
+    if (request.other && Object.keys(request.other).some(k => request.other?.[k] !== undefined)) throw new Error("此供应商不支持额外的自定义生成参数");
     if (request.watermark === true || request.generateAudio === true) {
       throw new Error("云绘此接口没有单独开启水印或生成音频的选项，请使用模型默认设置");
     }
