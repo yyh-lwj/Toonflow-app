@@ -335,6 +335,61 @@ const MODEL_SPECS: Record<string, ModelSpec> = {
     maxPrompt: 8000,
     pricing: {"type": "fixed", "credits": 650},
   },
+  "lz-sd2.6flash": {
+    label: "按条-SD2.6flash-720",
+    resolutions: ["720p"],
+    defaultResolution: "720p",
+    durations: intRange(4, 30),
+    defaultDuration: 5,
+    ratios: ["16:9", "9:16", "1:1", "21:9", "4:3", "3:4"],
+    maxImages: 10,
+    maxPrompt: 0,
+    pricing: {"type": "fixed", "credits": 330},
+  },
+  "seedance-2.6-z2-flash-480p": {
+    label: "按条- Seedance 2.6 · 480P",
+    resolutions: ["480p"],
+    defaultResolution: "480p",
+    durations: [4, 5, 10, 15, 20, 30],
+    defaultDuration: 5,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxImages: 10,
+    maxPrompt: 0,
+    pricing: {"type": "fixed", "credits": 280},
+  },
+  "seedance-2.6-z2-flash-720p": {
+    label: "按条-Seedance 2.6 -720P",
+    resolutions: ["720p"],
+    defaultResolution: "720p",
+    durations: [4, 5, 10, 15, 20, 30],
+    defaultDuration: 5,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxImages: 10,
+    maxPrompt: 0,
+    pricing: {"type": "fixed", "credits": 400},
+  },
+  "seedance_v2.5-s2": {
+    label: "按秒-sd- 2.5（满血）官渠原生",
+    resolutions: ["720p", "1080p", "4k"],
+    defaultResolution: "720p",
+    durations: intRange(4, 30),
+    defaultDuration: 5,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxImages: 30,
+    maxPrompt: 0,
+    pricing: {"type": "per_second", "rates": {"720p": 156, "1080p": 379, "4k": 608}},
+  },
+  "seedance_v2.6": {
+    label: "按条-sd2.6-满血",
+    resolutions: ["720p", "1080p", "2k", "4k"],
+    defaultResolution: "720p",
+    durations: intRange(4, 30),
+    defaultDuration: 30,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxImages: 30,
+    maxPrompt: 0,
+    pricing: {"type": "per_resolution", "rates": {"720p": 500, "1080p": 700, "2k": 850, "4k": 11}},
+  },
 };
 
 function createTimeoutSignal(timeoutMs: number, parentSignal?: AbortSignal): AbortSignal {
@@ -1074,7 +1129,7 @@ async function pollAndDownloadVideo(
 export default {
   id: "chengfengdu",
   label: "乘风渡AI",
-  version: "2.6.6",
+  version: "2.6.7",
   apiUrl: "https://chengfengdu.icu",
   modelsUrl: "https://chengfengdu.icu/public/api-catalog",
   transformModels(this: ProviderContext, payload: unknown) {
@@ -1155,7 +1210,7 @@ export default {
     return { data: models };
   },
   readme:
-    "乘风渡AI 开放 API v1 视频生成供应商。\n\n- 获取密钥：登录 https://chengfengdu.icu/developers 在控制台自助创建 `cfd_live_...` 格式的 API Key。\n- 模型列表：内置 17 款 Seedance (SD) 系列视频模型作初始列表，已补齐时长、分辨率、比例与参考图模式；通过「获取模型」按钮拉取平台当前全部在架视频模型并整体替换列表，下架模型自动删除；对新拉取的视频模型会自动读取平台实时能力规格进行校验与调用。\n- 支持能力：文生视频、单图生视频与多图参考生视频，支持积分余额查询、实时报价、异步任务恢复与鉴权 MP4 下载。\n- 注意事项：当前开放 API 暂未提供图片、音频生成以及参考视频、参考音频与独立尾帧字段；平台生成的成品默认保留 24 小时，任务完成后会自动下载回本地保存。",
+    "乘风渡AI 开放 API v1 视频生成供应商。\n\n- 获取密钥：登录 https://chengfengdu.icu/developers 在控制台自助创建 `cfd_live_...` 格式的 API Key。\n- 模型列表：内置 22 款 Seedance (SD) 系列视频模型作初始列表，已补齐时长、分辨率、比例与参考图模式；通过「获取模型」按钮拉取平台当前全部在架视频模型并整体替换列表，下架模型自动删除；对新拉取的视频模型会自动读取平台实时能力规格进行校验与调用。\n- 支持能力：文生视频、单图生视频与多图参考生视频，支持积分余额查询、实时报价、异步任务恢复与鉴权 MP4 下载。\n- 注意事项：当前开放 API 暂未提供图片、音频生成以及参考视频、参考音频与独立尾帧字段；平台生成的成品默认保留 24 小时，任务完成后会自动下载回本地保存。",
   rules: [
     {
       type: "input",
@@ -1335,6 +1390,51 @@ export default {
       "mode": ["text", "singleImage", ["imageReference:30"]],
       "durationResolutionMap": [
         { "duration": [5, 8, 10, 15, 20, 30], "resolution": ["720p"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+      ]
+    },
+    {
+      "id": "lz-sd2.6flash",
+      "label": "按条-SD2.6flash-720",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:10"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p"], "ratio": ["16:9", "9:16", "1:1", "21:9", "4:3", "3:4"] }
+      ]
+    },
+    {
+      "id": "seedance-2.6-z2-flash-480p",
+      "label": "按条- Seedance 2.6 · 480P",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:10"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 10, 15, 20, 30], "resolution": ["480p"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+      ]
+    },
+    {
+      "id": "seedance-2.6-z2-flash-720p",
+      "label": "按条-Seedance 2.6 -720P",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:10"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 10, 15, 20, 30], "resolution": ["720p"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+      ]
+    },
+    {
+      "id": "seedance_v2.5-s2",
+      "label": "按秒-sd- 2.5（满血）官渠原生",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:30"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p", "1080p", "4k"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+      ]
+    },
+    {
+      "id": "seedance_v2.6",
+      "label": "按条-sd2.6-满血",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:30"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p", "1080p", "2k", "4k"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
       ]
     }
   ],
