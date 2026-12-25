@@ -166,16 +166,6 @@ watchEffect(() => {
 </script>
 
 <style lang="scss">
-html {
-  --canvasGridBackground: var(--el-bg-color);
-  background-color: var(--el-bg-color);
-  color: var(--el-text-color-primary);
-
-  &[theme-mode="light"] {
-    --canvasGridBackground: var(--el-bg-color-page);
-  }
-}
-
 .installFailureContent {
   .failureMessage {
     margin: 0;
@@ -247,7 +237,7 @@ input[inputmode="decimal"],
 }
 
 .vue-flow {
-  --vf-node-bg: var(--el-bg-color-overlay);
+  --vf-node-bg: var(--uiSurface);
   --vf-node-text: var(--el-text-color-primary);
   --vf-node-color: var(--el-border-color-darker);
   --vf-connection-path: var(--el-text-color-secondary);
@@ -255,15 +245,15 @@ input[inputmode="decimal"],
 
   .vue-flow__background { background-color: var(--canvasGridBackground); }
 
+  // 节点卡片由脚手架和各插件管理，浅色主题只在这里加强分组边界。
   html[theme-mode="light"] & {
     .vue-flow__node {
-      .contentCard,
       .groupNode {
         border-color: color-mix(in srgb, var(--el-text-color-regular) 70%, var(--el-border-color));
 
         &.selected {
           border-color: color-mix(in srgb, var(--el-color-primary) 40%, var(--el-text-color-primary));
-          outline: 1px solid var(--el-color-primary);
+          outline: 1px solid var(--uiFocus);
         }
       }
 
@@ -272,7 +262,9 @@ input[inputmode="decimal"],
   }
 
   .vue-flow__minimap {
-    background-color: var(--el-bg-color);
+    background-color: var(--uiSurface);
+    border-radius: var(--ui-radius-large);
+    box-shadow: var(--uiToolbarShadow);
   }
 }
 </style>

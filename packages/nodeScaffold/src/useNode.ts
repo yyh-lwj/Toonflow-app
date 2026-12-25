@@ -1,3 +1,4 @@
+import { startNodeTiming } from "./nodePerformance";
 import { computed, getCurrentInstance, inject, readonly, ref, type Component, type Ref } from "vue";
 import { useNode as useFlowNode, useVueFlow } from "@vue-flow/core";
 import { isTypeCompatible, type NodeData, type NodeHandle } from "./connection";
@@ -31,7 +32,12 @@ export function scheduleNodeInternals(update: (ids: string[]) => void, id: strin
   requestAnimationFrame(() => {
     const queued = pendingInternals.get(update);
     pendingInternals.delete(update);
-    if (queued?.size) update([...queued]);
+    if (queued?.size) {
+      // 只测合并后的同步调用，不强制读取布局。
+      const finish = startNodeTiming("measure");
+      try { update([...queued]); }
+      finally { finish?.(queued.size); }
+    }
   });
 }
 

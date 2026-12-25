@@ -34,6 +34,7 @@ type DiagnosticsInput = {
   providers: { id: string; label?: string; version?: string; models: unknown[]; loadError?: string }[];
   configs: Record<string, Record<string, unknown>>;
   trail: string[];
+  windowSummary?: string;
 };
 
 // 由调用方提供时间、环境与轨迹。配置不序列化，连没有标准前缀的凭据也从外部文本中剔除。
@@ -53,6 +54,8 @@ export function buildDiagnosticsContent(input: DiagnosticsInput) {
     `系统：${safeText(input.system)}`,
     `运行时：${safeText(input.runtime)}`,
     `更新源设置：${redact(input.updateSource)}`,
+    // 窗口与前端性能摘要合计不超过约一千字，沿用原脱敏规则。
+    ...(input.windowSummary ? [redact(input.windowSummary).slice(0, 180)] : []),
     "",
     "最近操作轨迹：",
     ...input.trail.slice(-20).map(redact),

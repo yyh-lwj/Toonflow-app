@@ -38,7 +38,7 @@ const previewIcons = { add: IconPlus, pointer: IconPointer, search: IconSearch, 
     content: "";
     position: absolute;
     inset: 0;
-    background: radial-gradient(circle at 7.5px 7.5px, var(--el-border-color) .5px, transparent .75px) 0 0 / 16px 16px;
+    background: radial-gradient(circle at 7.5px 7.5px, var(--canvasDot) .5px, transparent .75px) 0 0 / 16px 16px;
   }
 
   .previewPrimary, .previewControls, .previewSearch {
@@ -47,9 +47,9 @@ const previewIcons = { add: IconPlus, pointer: IconPointer, search: IconSearch, 
     align-items: center;
     gap: 1px;
     padding: 1px;
-    border: 1px solid var(--el-border-color);
-    border-radius: 4px;
-    background: var(--el-bg-color-overlay);
+    border: 1px solid var(--uiDivider);
+    border-radius: var(--uiPillRadius);
+    background: var(--uiSurface);
     svg { width: 6.25cqi; height: auto; }
   }
   .previewPrimary {

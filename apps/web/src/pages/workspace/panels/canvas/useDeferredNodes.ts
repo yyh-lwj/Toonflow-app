@@ -1,3 +1,4 @@
+import { startTiming } from "@/lib/performanceDiagnostics";
 import { nextTick, onScopeDispose, shallowReactive, shallowRef, toRaw } from "vue";
 import type { GraphNode, useVueFlow } from "@vue-flow/core";
 import { mountPendingNodes, mountPendingNodesKey, useNodeEvent } from "@toonflow/nodes-scaffold/nodeEvent";
@@ -105,13 +106,17 @@ export function useDeferredNodes(flow: ReturnType<typeof useVueFlow>, isDragging
     const { x, y, zoom } = flow.viewport.value;
     const centerX = (width / 2 - x) / zoom;
     const centerY = (height / 2 - y) / zoom;
+    const finishSort = startTiming("mountSort");
     const nearest = [...pending.keys()].map(id => {
       const position = toRaw(flow.findNode(id))?.position;
       return { id, distance: position ? (position.x - centerX) ** 2 + (position.y - centerY) ** 2 : 0 };
     }).sort((a, b) => a.distance - b.distance).slice(0, batchSize);
-    const started = performance.now();
+    finishSort?.(pending.size);
+    const finishBatch = startTiming("mountBatch");
     await mount(nearest.map(item => item.id));
-    batchSize = Math.min(200, Math.max(8, Math.round(batchSize * 40 / Math.max(1, performance.now() - started))));
+    finishBatch?.(nearest.length);
+    // 从本轮获准执行时算起，排序和挂载共用 40ms 预算，保留最小批量以免离屏节点饿死。
+    batchSize = Math.min(200, Math.max(8, Math.round(batchSize * 40 / Math.max(1, performance.now() - now))));
     schedule();
   }
 

@@ -408,6 +408,10 @@ defineExpose({ operate, startDragCopy, busy });
   max-height: calc(100% - 72px);
   overflow-y: auto;
   transition-property: box-shadow;
+  border-radius: var(--uiPanelRadius);
+  border-color: var(--uiDivider);
+  background: var(--uiSurface);
+  box-shadow: var(--uiToolbarShadow);
   // translate 的百分比随工具栏实际尺寸变化，换行时仍贴近选区并避开顶部导航。
   transform: translate(
     clamp(8px, calc(var(--selectionCenter) - 50%), calc(var(--canvasWidth) - 100% - 8px)),
@@ -427,6 +431,7 @@ defineExpose({ operate, startDragCopy, busy });
       height: auto;
       margin: 0;
       padding: 4px 8px;
+      border-radius: var(--uiPillRadius);
       line-height: 1.35;
       white-space: normal;
       overflow-wrap: anywhere;
@@ -439,7 +444,7 @@ defineExpose({ operate, startDragCopy, busy });
       .colorPreview {
         width: 18px;
         height: 18px;
-        border: 1px solid rgb(255 255 255 / 20%);
+        border: 1px solid var(--uiControlBorder);
         border-radius: 50%;
       }
     }
@@ -467,7 +472,7 @@ defineExpose({ operate, startDragCopy, busy });
 
     .el-color-picker__trigger {
       padding: 0;
-      border: 1px solid rgb(255 255 255 / 20%);
+      border: 1px solid var(--uiControlBorder);
       border-radius: 50%;
       background: radial-gradient(circle at 30% 25%, rgb(255 255 255 / 70%), transparent 60%),
         conic-gradient(#ef4444, #f8bd3e, #2acb70, #0db5d0, #3b82f6, #8b5cf6, #ec399d, #ef4444);
@@ -482,7 +487,7 @@ defineExpose({ operate, startDragCopy, busy });
     width: 28px;
     height: 28px;
     padding: 0;
-    border: 1px solid rgb(255 255 255 / 20%);
+    border: 1px solid var(--uiControlBorder);
     border-radius: 50%;
     cursor: pointer;
 

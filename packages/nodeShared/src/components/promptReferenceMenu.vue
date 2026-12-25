@@ -171,10 +171,10 @@ defineExpose({ handleKeydown, contains: (target: Node) => !!menu.value?.contains
   max-width: calc(100vw - 16px);
   max-height: min(440px, calc(100vh - var(--titleBarHeight, 0px) - 16px));
   padding: 4px;
-  border: 1px solid var(--el-border-color-light);
-  border-radius: var(--ui-radius-large, var(--el-border-radius-base));
-  background: var(--el-bg-color-overlay);
-  box-shadow: var(--el-box-shadow-light);
+  border: 1px solid var(--uiDivider);
+  border-radius: var(--uiPanelRadius);
+  background: var(--uiSurface);
+  box-shadow: var(--uiPanelShadow);
   color: var(--el-text-color-regular);
   font-size: var(--el-font-size-base);
   line-height: 22px;
@@ -187,11 +187,11 @@ defineExpose({ handleKeydown, contains: (target: Node) => !!menu.value?.contains
     gap: 6px;
     margin-bottom: 4px;
     padding: 4px 8px;
-    border: 1px solid var(--el-border-color);
+    border: 1px solid var(--uiControlBorder);
     border-radius: var(--el-border-radius-base);
     color: var(--el-text-color-secondary);
 
-    &:focus-within { border-color: var(--el-color-primary); }
+    &:focus-within { border-color: var(--uiFocus); }
 
     input {
       width: 100%;
@@ -241,10 +241,10 @@ defineExpose({ handleKeydown, contains: (target: Node) => !!menu.value?.contains
 
     &:hover:not(:disabled),
     &.active:not(:disabled) {
-      background: var(--el-color-primary-light-9);
-      color: var(--el-color-primary);
+      background: var(--uiSelected);
+      color: var(--el-text-color-primary);
     }
-    &:focus-visible { outline: 1px solid var(--el-color-primary); outline-offset: -1px; }
+    &:focus-visible { outline: 2px solid var(--uiFocus); outline-offset: -2px; }
     &:disabled { color: var(--el-text-color-disabled); cursor: not-allowed; }
 
     .itemIcon { flex-shrink: 0; width: 22px; }

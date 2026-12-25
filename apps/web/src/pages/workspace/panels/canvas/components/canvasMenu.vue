@@ -939,11 +939,10 @@ defineExpose({ getCanvases, peekCanvases, initialized, addCanvas, switchCanvas, 
 
   // 余额浮在画布上时，底色和边框与画布上的其他悬浮卡片一致；横向滚动区域会把外阴影裁成矩形，不加阴影。
   :deep(.providerBalances .balanceItem) {
-    background: color-mix(in srgb, var(--el-bg-color-overlay) 70%, transparent);
-    border-color: var(--el-border-color-light);
-    backdrop-filter: blur(6px);
+    background: var(--uiSurface);
+    border-color: var(--uiDivider);
 
-    &:hover { background: var(--el-fill-color-light); }
+    &:hover { background: var(--uiHover); }
   }
 }
 
@@ -1083,6 +1082,8 @@ defineExpose({ getCanvases, peekCanvases, initialized, addCanvas, switchCanvas, 
 
     .canvasTrigger {
       min-width: 0;
+      border-radius: var(--uiPillRadius);
+      &[aria-expanded="true"] { background: var(--uiSelected); color: var(--el-text-color-primary); }
       height: 28px;
       padding: 0 3px;
       font-family: inherit;

@@ -27,6 +27,7 @@ export function useMediaPrice(
   mediaType: MaybeRefOrGetter<NodeMediaPriceRequest["mediaType"]>,
   getInput: () => MediaPriceInput | MediaPriceInput[] | undefined,
   model: MaybeRefOrGetter<Pick<NodeMediaModel, "supportsPrice" | "salePrice"> | undefined>,
+  previewing?: () => boolean,
 ) {
   const getDirectory = inject<(() => string) | undefined>("workspaceDirectory", undefined);
   const remindersEnabled = inject<(providerId: string) => boolean>("mediaCostReminderEnabled", () => true);
@@ -38,7 +39,7 @@ export function useMediaPrice(
   // 比较当期计价规则的内容，同一价格的目录重读不触发询价。
   const salePrice = () => JSON.stringify(toValue(model)?.salePrice);
   const blocked = computed(() => state.value.loading && remindersEnabled(getInputs()[0]?.providerId ?? ""));
-  let current: { keys: string[]; start: () => void } | undefined;
+  let current: { keys: string[]; start: (immediate?: boolean) => void } | undefined;
 
   // 目录更新由所选模型的参数和售价驱动。供应商配置失效时即使模型不变也要重新询价。
   onScopeDispose(subscribeNodeModels((type, reason) => { if (type === "media" && reason === "invalidated") revision.value++; }));
@@ -60,20 +61,40 @@ export function useMediaPrice(
     if (!directory) return;
     const controller = new AbortController();
     let started = false;
-    const start = () => {
-      if (started) return;
+    let skipDelay: AbortController | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const start = (immediate = false) => {
+      if (controller.signal.aborted) return;
+      clearTimeout(timer);
+      // 同键松手只结束节流等待，不取消已经在途的询价，也不重发。
+      if (started) {
+        if (immediate) skipDelay?.abort();
+        return;
+      }
       started = true;
-      void Promise.all(requests.map(request => ai.getMediaPrice(request, controller.signal))).then(prices => {
-        if (!controller.signal.aborted) state.value = { supported, loading: false, price: sumMediaPrices(prices), error: "" };
+      // 按下又回到原档时，普通报价也可能还在等待。保留它的默认间隔，松手即可唤醒。
+      if (previewing && !Array.isArray(getInput())) skipDelay = new AbortController();
+      if (immediate) skipDelay?.abort();
+      const schedule = skipDelay && { interval: previewing?.() ? 150 : undefined, skipDelay: skipDelay.signal };
+      void Promise.all(requests.map(request => ai.getMediaPrice(request, controller.signal, false, schedule))).then(prices => {
+        if (current?.start === start && !controller.signal.aborted) state.value = { supported, loading: false, price: sumMediaPrices(prices), error: "" };
       }, failure => {
-        if (!controller.signal.aborted) state.value = { supported, loading: false, price: null, error: failure instanceof Error && failure.message || "价格查询失败" };
+        if (current?.start === start && !controller.signal.aborted) state.value = { supported, loading: false, price: null, error: failure instanceof Error && failure.message || "价格查询失败" };
       });
     };
     current = { keys, start };
-    // 仅在价签挂载后查询；连续编辑共享防抖，按钮从参数改变时起等待这一份报价。
-    const timer = setTimeout(start, 800);
+    // 预览直接进入缓存层，未命中时按上次实际发起时间节流，换档只保留最后一次等待。
+    if (previewing?.()) start();
+    else timer = setTimeout(start, 800);
     onCleanup(() => { clearTimeout(timer); controller.abort(); });
   }, { immediate: true, flush: "sync" });
+
+  if (previewing) watch(previewing, active => {
+    // 提交或取消后等同步归一化完成，避免对过渡中的分辨率和比例询价。
+    if (!active) queueMicrotask(() => {
+      if (!previewing() && state.value.loading && !Array.isArray(getInput())) current?.start(true);
+    });
+  }, { flush: "sync" });
 
   async function getQuote(request: NodeMediaPriceRequest, signal: AbortSignal) {
     signal.throwIfAborted();

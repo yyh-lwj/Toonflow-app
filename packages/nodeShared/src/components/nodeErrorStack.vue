@@ -76,7 +76,7 @@ watch([() => props.items.length, top], () => ElNotification.updateOffsets(), { f
       height: 26px;
       padding: 0 12px;
       border: 0.5px solid var(--stackBorder);
-      border-radius: 13px;
+      border-radius: var(--uiPillRadius);
       background: var(--el-bg-color-overlay);
       box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
       color: var(--el-text-color-regular);
@@ -101,7 +101,7 @@ watch([() => props.items.length, top], () => ElNotification.updateOffsets(), { f
       left: 0;
       height: 48px;
       border: 0.5px solid color-mix(in srgb, var(--el-text-color-primary) 16%, transparent);
-      border-radius: 16px;
+      border-radius: var(--uiPanelRadius);
       // 底层卡片比顶层略偏灰（亮色变深、暗色变浅），叠边在两种主题下都看得出。
       background: color-mix(in srgb, var(--el-bg-color-overlay) 90%, var(--el-text-color-primary));
       box-shadow: 0 4px 12px rgb(0 0 0 / 10%);
@@ -116,11 +116,10 @@ watch([() => props.items.length, top], () => ElNotification.updateOffsets(), { f
       gap: 10px;
       padding: 12px 14px;
       border: 0.5px solid var(--stackBorder);
-      border-radius: 16px;
-      background: color-mix(in srgb, var(--el-bg-color-overlay) 85%, transparent);
-      box-shadow: 0 8px 28px rgb(0 0 0 / 18%), 0 0 1px rgb(0 0 0 / 20%);
+      border-radius: var(--uiPanelRadius);
+      background: var(--uiSurface);
+      box-shadow: var(--uiPanelShadow);
       color: var(--el-text-color-regular);
-      backdrop-filter: saturate(180%) blur(24px);
       animation: stackCardIn 0.25s ease-out;
 
       &:hover .closeButton {

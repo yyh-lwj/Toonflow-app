@@ -206,11 +206,10 @@ onBeforeUnmount(() => {
   max-width: 100vw;
   max-height: calc(100dvh - var(--titleBarHeight, 0px));
   margin-top: var(--titleBarHeight, 0px);
-  border: 1px solid var(--el-border-color-light);
-  border-radius: var(--ui-radius-large, 12px);
-  background: color-mix(in srgb, var(--el-bg-color-overlay) 70%, transparent);
-  backdrop-filter: blur(6px);
-  box-shadow: var(--el-box-shadow-light);
+  border: 1px solid var(--uiDivider);
+  border-radius: var(--uiPanelRadius);
+  background: var(--uiSurface);
+  box-shadow: var(--uiPanelShadow);
 
   &.docked {
     border-width: 0 0 0 1px;
@@ -263,7 +262,7 @@ onBeforeUnmount(() => {
 
     &:hover,
     &:focus-visible {
-      background: var(--el-color-primary-light-5);
+      background: var(--uiFocus);
     }
   }
 }

@@ -78,7 +78,7 @@ import { computed, inject, onBeforeUnmount, ref, useSlots, watch, type Component
 import { useNode, useVueFlow } from "@vue-flow/core";
 import { ElButton, ElDropdown, ElDropdownMenu, ElDropdownItem, ElMessage, ElPopover, ElSlider } from "element-plus";
 import { IconPlayerPlay, IconPlayerPause, IconVolume, IconVolumeOff, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward, IconMaximize } from "@tabler/icons-vue";
-import { calcDefaultMediaWidth, mediaChrome, titleBarHeight } from "@toonflow/nodes-scaffold/runtime";
+import { startNodeTiming, calcDefaultMediaWidth, mediaChrome, titleBarHeight } from "@toonflow/nodes-scaffold/runtime";
 import { useNodeFiles } from "@toonflow/nodes-scaffold/workspaceFiles";
 import type { NodeMediaValue } from "@toonflow/nodes-scaffold/values";
 import { useMediaPreview } from "@toonflow/node-shared/mediaPreview";
@@ -267,6 +267,12 @@ const coverSrc = computed(() => {
   }
   return "";
 });
+// 只提供正在显示的已解码封面。点播、重拍和仅有 poster 地址时让宿主回退，不加载视频或截帧。
+const registerDragImage = inject<((id: string, read: () => HTMLImageElement | undefined) => () => void) | undefined>("registerCanvasDragImage", undefined);
+if (node && registerDragImage) onBeforeUnmount(registerDragImage(node.id, () => {
+  const image = thumbnail?.image.value;
+  return !wanted.value && !hasFrameOverlay && image?.src === coverSrc.value ? image : undefined;
+}));
 const coverAspect = computed(() => {
   const thumb = thumbnail?.image.value;
   if (thumb?.naturalWidth && thumb?.naturalHeight) return `${thumb.naturalWidth} / ${thumb.naturalHeight}`;
@@ -338,6 +344,7 @@ if (!readOnly && thumbnail && files) {
         if (file?.url !== path || !thumbnail.missing.value || thumbnail.image.value || active.value || !(visible?.value ?? true)) return;
         lastAttemptAt = Date.now();
         const controller = retryController = new AbortController();
+        const finish = startNodeTiming("posterRetry");
         try {
           const response = await fetch(address, { credentials: "same-origin", signal: controller.signal });
           if (controller.signal.aborted || file?.url !== path) return;
@@ -350,16 +357,19 @@ if (!readOnly && thumbnail && files) {
           if (response.status === 404) {
             const status = response.headers.get("X-Toonflow-Thumbnail-Status");
             if (status === "failed" || status === "unavailable" || status === "none") {
+              startNodeTiming("posterStop")?.();
               retryPermanent = true;
               return;
             }
             if (status === "pending") {
+              startNodeTiming("posterPending")?.();
               pendingRetryCount++;
               if (pendingRetryCount >= maxPosterPendingRetries) { retryExhausted = true; return; }
               schedule();
               return;
             }
             if (status === "full") {
+              startNodeTiming("posterFull")?.();
               fullRetryCount++;
               if (fullRetryCount >= maxPosterFullRetries) { retryExhausted = true; return; }
               schedule();
@@ -375,6 +385,7 @@ if (!readOnly && thumbnail && files) {
           if (retryCount >= posterRetryDelays.length) { retryExhausted = true; return; }
           schedule();
         } finally {
+          finish?.();
           if (retryController === controller) retryController = undefined;
         }
       }, delay);
@@ -779,8 +790,8 @@ async function captureFrame(command: "current" | "first" | "last") {
   height: var(--nodeMediaHeight, auto);
   min-width: 0;
   min-height: 0;
-  border-radius: var(--el-border-radius-base);
-  background: var(--el-fill-color-darker);
+  border-radius: var(--ui-radius-large);
+  background: var(--uiHover);
   cursor: grab;
 
   &.playerActive,
@@ -815,8 +826,9 @@ async function captureFrame(command: "current" | "first" | "last") {
     display: grid;
     place-items: center;
     padding: 16px;
-    background: var(--el-fill-color-darker);
-    color: var(--el-text-color-secondary);
+    border-radius: inherit;
+    background: var(--uiHover);
+    color: var(--el-text-color-regular);
     font-size: 12px;
     text-align: center;
     overflow: auto;
@@ -827,7 +839,7 @@ async function captureFrame(command: "current" | "first" | "last") {
     height: var(--nodeMediaHeight, auto);
     max-height: var(--nodeMediaHeight, 240px);
     object-fit: contain;
-    border-radius: var(--el-border-radius-base);
+    border-radius: inherit;
     pointer-events: none;
 
     // 仍占位并保持加载状态，只是不绘制。
@@ -838,7 +850,7 @@ async function captureFrame(command: "current" | "first" | "last") {
     width: 100%;
     height: var(--nodeMediaHeight, auto);
     max-height: var(--nodeMediaHeight, 240px);
-    border-radius: var(--el-border-radius-base);
+    border-radius: inherit;
     background: center / contain no-repeat;
     pointer-events: none;
 
@@ -878,7 +890,9 @@ async function captureFrame(command: "current" | "first" | "last") {
     align-items: center;
     gap: 2px;
     padding: 8px 4px 4px;
-    border-radius: 0 0 var(--el-border-radius-base) var(--el-border-radius-base);
+    border-radius: 0 0 var(--ui-radius-large) var(--ui-radius-large);
+    // 悬停控件叠在画面上，用半透明底承托时间和图标，不采样背后的视频。
+    background: color-mix(in srgb, var(--uiSurface) 86%, transparent);
     color: var(--el-text-color-primary);
     cursor: default;
     opacity: 0;
@@ -901,7 +915,7 @@ async function captureFrame(command: "current" | "first" | "last") {
       line-height: 16px;
       font-variant-numeric: tabular-nums;
     }
-    .durationLabel { color: var(--el-text-color-secondary); }
+    .durationLabel { color: var(--el-text-color-regular); }
     .progressSlider {
       flex: 1;
       min-width: 0;

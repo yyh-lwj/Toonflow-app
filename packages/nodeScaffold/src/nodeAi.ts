@@ -1,3 +1,4 @@
+import { startNodeTiming } from "./nodePerformance";
 import { computed, inject, onScopeDispose, toValue, watch, type MaybeRefOrGetter, type Ref } from "vue";
 import { runAgentLoop, type AgentTool, type AgentToolResult } from "@earendil-works/pi-agent-core";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Message, type Model } from "@earendil-works/pi-ai";
@@ -195,11 +196,18 @@ function createMediaTasks() {
           const batch = taskIds.slice(offset, offset + 100).filter(id => pending.has(id));
           if (!batch.length) continue;
           const waitingTasks = new Map(batch.map(id => [id, pending.get(id)]));
+          // 收到响应头、读包解析、逐任务应用分开计时。应用可能等待持久化，不等同于脚本阻塞。
+          let finishRequest = startNodeTiming("pollFetch");
           try {
-            const results = await nodeFetch("/api/ai/media/tasks/status", {
+            const response = await nodeFetch("/api/ai/media/tasks/status", {
               method: "POST", headers: { "Content-Type": "application/json", "x-toonflow-workspace": "1" },
               body: JSON.stringify({ directory, taskIds: batch, ...(resume ? { resume: true } : {}) }), signal: AbortSignal.timeout(10000),
-            }).then(readResult<NodeMediaTaskStatus[]>);
+            });
+            finishRequest?.(batch.length);
+            finishRequest = startNodeTiming("pollRead");
+            const results = await readResult<NodeMediaTaskStatus[]>(response);
+            finishRequest?.(batch.length);
+            finishRequest = undefined;
             const byId = new Map(results.map(result => [result.taskId, result]));
             for (const id of batch) {
               const task = pending.get(id);
@@ -208,11 +216,14 @@ function createMediaTasks() {
               if (!item) throw new Error("生成任务响应不完整，请重试");
               task.resume = false;
               task.failedAt = undefined;
+              const finishApply = startNodeTiming("pollApply");
               try { await task.onStatus?.(item); }
               catch (error) { task.fail(error); continue; }
+              finally { finishApply?.(); }
               if (item.result) task.finish(item.result);
             }
           } catch (error) {
+            finishRequest?.(batch.length, false);
             // 服务端明确拒绝（4xx）时立即结束并显示服务端的说明，例如项目已移入回收站的 404。以下 4xx 仍按临时故障等待：
             // - 超时 408、限流 429；
             // - 402（余额不足）、409（扣费状态已变化、文件正在使用）：一批里按单个任务抛出，整批跟着失败。这类任务服务端多已记下
@@ -341,7 +352,8 @@ export function useNodeAi(options: { onModelsChanged?: () => unknown } = {}) {
     return readNodeModels<NodeMediaModel>("media", requestSignal(signal));
   }
 
-  async function getMediaPrice(input: NodeMediaPriceRequest, signal?: AbortSignal, fresh = false): Promise<NodeMediaPrice | null> {
+  async function getMediaPrice(input: NodeMediaPriceRequest, signal?: AbortSignal, fresh = false,
+    schedule?: { interval?: number; skipDelay: AbortSignal }): Promise<NodeMediaPrice | null> {
     const waitingSignal = requestSignal(signal);
     waitingSignal.throwIfAborted();
     const requestedInput = input;
@@ -349,6 +361,7 @@ export function useNodeAi(options: { onModelsChanged?: () => unknown } = {}) {
     let salePrice: unknown;
     if (platform) {
       const selected = findNodeModel(await getMediaModels(waitingSignal), input);
+      waitingSignal.throwIfAborted();
       if (!selected) throw new Error("所选模型不存在，请重新选择");
       if (selected.supportsPrice === false) return null;
       salePrice = selected.salePrice;
@@ -364,21 +377,26 @@ export function useNodeAi(options: { onModelsChanged?: () => unknown } = {}) {
     let entry = prices.get(key);
     if (fresh && !(entry?.fresh && entry.expires === Infinity)) entry = undefined;
     if (!entry) {
-      // ACT: 节流状态跨节点面板重建保留；每个节点最多每 2 秒发起一次新报价。
+      // 先复用缓存和在途请求。普通查询仍间隔 2 秒，交互预览可缩短等待，确认时只唤醒当前键。
       const nodeKey = JSON.stringify([input.directory, input.outputDirectory, input.providerId]);
-      const delay = (requestedAt.get(nodeKey) ?? 0) + 2000 - now;
+      const interval = schedule?.skipDelay.aborted ? 0 : schedule?.interval ?? 2000;
+      const delay = (requestedAt.get(nodeKey) ?? 0) + interval - now;
       if (delay > 0) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         let cancel = () => {};
+        let wake = () => {};
         try {
           await new Promise<void>((resolve, reject) => {
-            timer = setTimeout(resolve, delay);
+            wake = () => resolve();
+            timer = setTimeout(wake, delay);
+            schedule?.skipDelay.addEventListener("abort", wake, { once: true });
             cancel = () => reject(waitingSignal.reason);
             waitingSignal.addEventListener("abort", cancel, { once: true });
           });
-          return await getMediaPrice(requestedInput, signal, fresh);
+          return getMediaPrice(requestedInput, signal, fresh, schedule);
         } finally {
           clearTimeout(timer);
+          schedule?.skipDelay.removeEventListener("abort", wake);
           waitingSignal.removeEventListener("abort", cancel);
         }
       }
@@ -416,7 +434,7 @@ export function useNodeAi(options: { onModelsChanged?: () => unknown } = {}) {
         waitingSignal.addEventListener("abort", cancel, { once: true });
       })]);
       waitingSignal.throwIfAborted();
-      return locale.value === language && prices.get(key) === entry ? price : getMediaPrice(requestedInput, signal, fresh);
+      return locale.value === language && prices.get(key) === entry ? price : getMediaPrice(requestedInput, signal, fresh, schedule);
     } finally {
       waitingSignal.removeEventListener("abort", cancel);
     }

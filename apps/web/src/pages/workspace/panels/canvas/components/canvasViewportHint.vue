@@ -23,6 +23,7 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 
 // 替代全节点 IntersectionObserver 与 MutationObserver：防抖后按视口坐标做一次早退扫描，拖拽期完全暂停。
 function checkViewportEmpty() {
+  timer = undefined;
   if (isCanvasDragging()) return;
   const width = dimensions.value.width;
   const height = dimensions.value.height;
@@ -63,9 +64,15 @@ function checkViewportEmpty() {
 
 function scheduleCheck() {
   clearTimeout(timer);
-  if (isCanvasDragging()) return;
-  timer = setTimeout(checkViewportEmpty, 150);
+  timer = undefined;
+  checkAfterNodeChange();
 }
+
+// 同数量替换、协作移动和延迟测量不会改变节点数。复用画布的变更通知，同批只排一次，拖动结束另有通知。
+function checkAfterNodeChange() {
+  if (timer === undefined && !isCanvasDragging()) timer = setTimeout(checkViewportEmpty, 150);
+}
+defineExpose({ checkAfterNodeChange });
 
 watch([() => viewport.value.x, () => viewport.value.y, () => viewport.value.zoom, () => dimensions.value.width, () => dimensions.value.height, () => getNodes.value.length], scheduleCheck, { immediate: true });
 const stopDragEnd = registerDragEnd?.(scheduleCheck);
@@ -92,11 +99,10 @@ watch(viewportEmpty, empty => {
   max-width: calc(100% - 32px);
   box-sizing: border-box;
   padding: 4px 4px 4px 10px;
-  border: 1px solid var(--el-border-color-light);
-  border-radius: var(--ui-radius-large);
-  background: color-mix(in srgb, var(--el-bg-color-overlay) 70%, transparent);
-  backdrop-filter: blur(6px);
-  box-shadow: var(--el-box-shadow-light);
+  border: 1px solid var(--uiDivider);
+  border-radius: var(--uiPanelRadius);
+  background: var(--uiSurface);
+  box-shadow: var(--uiToolbarShadow);
   transform: translateX(-50%);
 
   .hintText {
@@ -111,10 +117,10 @@ watch(viewportEmpty, empty => {
     flex-shrink: 0;
     height: 24px;
     margin: 0;
-    border-radius: var(--ui-radius);
+    border-radius: var(--uiPillRadius);
 
     &:focus-visible {
-      outline: 2px solid var(--el-color-primary);
+      outline: 2px solid var(--uiFocus);
       outline-offset: 2px;
     }
   }

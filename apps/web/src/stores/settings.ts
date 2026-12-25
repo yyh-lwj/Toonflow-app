@@ -72,7 +72,10 @@ export const uiSettings = computed(() => resolveUiSettings(effectiveSettings("ui
 
 export function updateUiSettings(patch: Partial<typeof defaultUiSettings>) {
   const current = settings.value.ui;
-  settings.value = { ...settings.value, ui: { ...(current && typeof current === "object" && !Array.isArray(current) ? current : {}), ...patch } };
+  const ui = { ...(isSettingsRecord(current) ? current : {}), ...patch };
+  // 恢复默认时删除覆盖字段，沿用按键合并和冲突重试，不能把当前浅色或深色的蓝固化下来。
+  if (ui.primaryColor === undefined) delete ui.primaryColor;
+  settings.value = { ...settings.value, ui };
 }
 
 export const generalSettings = computed(() => resolveGeneralSettings(effectiveSettings("general")));
@@ -91,6 +94,8 @@ export function resolveGeneralSettings(general: Record<string, unknown>) {
     agentNotificationsEnabled: general.agentNotificationsEnabled !== false,
     assetFoldersExpanded: general.assetFoldersExpanded === true,
     canvasLayoutMode: resolveCanvasLayout(general.canvasLayoutMode),
+    // 仅控制个人界面的操作方式，不写入节点、模型记忆或站点默认值。
+    videoDurationControl: general.videoDurationControl === "select" ? "select" as const : "slider" as const,
     canvasCompositingEnabled: general.canvasCompositingEnabled === true,
     canvasEdgeAnimationEnabled: general.canvasEdgeAnimationEnabled !== false,
     canvasEdgeColorMode: general.canvasEdgeColorMode === "none" || general.canvasEdgeColorMode === "custom" ? general.canvasEdgeColorMode : "theme",

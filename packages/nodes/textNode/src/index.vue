@@ -411,6 +411,9 @@ nodeTools.register({
   .editButton {
     display: flex;
     margin-left: auto;
+    border-radius: var(--uiPillRadius);
+    background: var(--uiHover);
+    &:hover:not(.is-disabled) { background: var(--uiSelected); color: var(--el-text-color-primary); }
   }
 }
 

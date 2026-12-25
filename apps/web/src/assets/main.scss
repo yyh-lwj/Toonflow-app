@@ -1,7 +1,66 @@
 html:root {
+  // 方案四的底色和浮层色挂在根元素，确保移到 body 的菜单、对话框和节点编辑器同步切换。
+  --canvasGridBackground: #fafafa;
+  --canvasDot: rgb(0 0 0 / 8.5%);
+  --uiSurface: #fff;
+  --uiDivider: rgb(0 0 0 / 9%);
+  --uiControlBorder: #838388;
+  --uiHover: #f3f3f4;
+  --uiSelected: color-mix(in srgb, var(--el-color-primary) 12%, var(--uiSurface));
+  --uiToolbarShadow: 0 2px 12px rgb(0 0 0 / 5%), 0 1px 2px rgb(0 0 0 / 3%);
+  --uiPanelShadow: 0 12px 34px rgb(0 0 0 / 7%), 0 2px 6px rgb(0 0 0 / 3%);
+  --el-text-color-primary: #1d1d1f;
+  --el-text-color-regular: #414145;
+  --el-text-color-secondary: #6e6e73;
+  --el-color-danger: #bd2834;
+  --uiOnAccent: #fff;
+  --uiFocus: var(--el-color-primary);
+
+  &.dark {
+    --canvasGridBackground: #0b0b0d;
+    --canvasDot: rgb(255 255 255 / 9%);
+    --uiSurface: #1a1a1e;
+    --uiDivider: rgb(255 255 255 / 12%);
+    --uiControlBorder: #828288;
+    --uiHover: #303034;
+    --uiSelected: color-mix(in srgb, var(--el-color-primary) 22%, var(--uiSurface));
+    --uiToolbarShadow: 0 2px 12px rgb(0 0 0 / 35%);
+    --uiPanelShadow: 0 16px 40px rgb(0 0 0 / 50%), inset 0 1px 0 rgb(255 255 255 / 6%);
+    --el-text-color-primary: #f5f5f7;
+    --el-text-color-regular: #d8d8dc;
+    --el-text-color-secondary: #aeaeb2;
+    --el-color-danger: #ff858b;
+  }
+}
+
+// 首屏脚本尚未设置外观时先跟随系统，读到个人设置后交给根元素的主题类。
+@media (prefers-color-scheme: dark) {
+  html:root:not([theme-mode]) { --canvasGridBackground: #0b0b0d; }
+}
+
+// 组件库在此文件之后加载，深色映射须优先于它的 html.dark。
+html:root, html:root.dark {
+  --el-color-error: var(--el-color-danger);
+  --el-bg-color: var(--canvasGridBackground);
+  --el-bg-color-page: var(--canvasGridBackground);
+  --el-bg-color-overlay: var(--uiSurface);
+  --el-fill-color-blank: var(--uiSurface);
+  --el-fill-color-light: var(--uiHover);
+  --el-border-color-light: var(--uiDivider);
+  --el-border-color-lighter: var(--uiDivider);
+  --el-text-color-placeholder: var(--el-text-color-secondary);
+  --el-font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+  font-family: var(--el-font-family);
+  color: var(--el-text-color-primary);
+  background-color: var(--canvasGridBackground);
+}
+
+html:root {
   --ui-radius: 8px;
   --ui-radius-small: calc(var(--ui-radius) * 0.5);
   --ui-radius-large: calc(var(--ui-radius) * 1.5);
+  --uiPanelRadius: calc(var(--ui-radius) * 2);
+  --uiPillRadius: calc(var(--ui-radius) * 4);
   --el-border-radius-base: var(--ui-radius);
   --el-border-radius-small: var(--ui-radius-small);
   --td-radius-small: var(--ui-radius-small);
@@ -24,8 +83,39 @@ html:root {
   }
 
   .el-popper {
-    --el-popper-border-radius: var(--ui-radius-large);
-    --el-popover-border-radius: var(--ui-radius-large);
+    --el-popper-border-radius: var(--uiPanelRadius);
+    --el-popover-border-radius: var(--uiPanelRadius);
+    --el-box-shadow-light: var(--uiPanelShadow);
+  }
+
+  // 仅实心按钮使用对应底色的前景，保留文字、链接、朴素和禁用按钮的状态样式。
+  .el-button--primary:not(.is-text, .is-link, .is-plain, .is-disabled) {
+    --el-button-text-color: var(--uiOnAccent);
+    --el-button-hover-text-color: var(--uiOnAccent);
+    --el-button-active-text-color: var(--uiOnAccent);
+    --el-button-hover-bg-color: var(--el-color-primary);
+    --el-button-active-bg-color: var(--el-color-primary);
+    --el-button-border-color: var(--uiFocus);
+    --el-button-hover-border-color: var(--uiFocus);
+    &:hover { box-shadow: 0 0 0 3px var(--uiSelected); }
+    &:focus-visible { outline: 2px solid var(--uiFocus); outline-offset: 2px; }
+  }
+
+  &.dark .el-button--danger:not(.is-text, .is-link, .is-plain, .is-disabled) {
+    --el-button-text-color: #1d1d1f;
+    --el-button-hover-text-color: #1d1d1f;
+    --el-button-hover-bg-color: #ff9fa4;
+  }
+
+  .el-dropdown-menu {
+    --el-dropdown-menuItem-hover-fill: var(--uiHover);
+    --el-dropdown-menuItem-hover-color: var(--el-text-color-primary);
+  }
+
+  .el-select-dropdown__item.is-selected:not(.is-disabled) {
+    background: var(--uiSelected);
+    color: var(--el-text-color-primary);
+    &.is-hovering { box-shadow: inset 3px 0 var(--uiFocus); }
   }
 
   .canvasToolPopover {
@@ -51,7 +141,11 @@ html:root {
     > .el-scrollbar { border-radius: max(0px, calc(var(--el-popper-border-radius) - 1px)); }
   }
 
-  .el-dialog { --el-dialog-border-radius: var(--ui-radius-large); }
+  .el-dialog {
+    --el-dialog-border-radius: var(--uiPanelRadius);
+    --el-dialog-bg-color: var(--uiSurface);
+    --el-dialog-box-shadow: var(--uiPanelShadow);
+  }
   .el-tag { --el-tag-border-radius: var(--ui-radius-small); }
 }
 

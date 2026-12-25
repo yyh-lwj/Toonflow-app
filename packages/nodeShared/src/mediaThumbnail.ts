@@ -1,6 +1,6 @@
 import { computed, inject, onScopeDispose, readonly, ref, shallowRef, toRaw, toValue, watch, type MaybeRefOrGetter, type Ref } from "vue";
 import { useNode } from "@vue-flow/core";
-import { useNodeFiles, useNodePreviewReady, useZoomLevel, type NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
+import { startNodeTiming, useNodeFiles, useNodePreviewReady, useZoomLevel, type NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
 import { thumbnailKind, thumbnailSizes } from "./mediaTypes";
 
 // 视口附近的缩略图合计最多这么多像素（每张按 16:9 估算），约合 256MB 的解码位图。
@@ -83,13 +83,27 @@ export function useMediaThumbnail(file: MaybeRefOrGetter<NodeMediaValue | undefi
     // 不挂到页面上的图片按低优先级读取，不排在普通接口前面；解码完成后再显示，换档时不会闪出空白。
     const loading = new Image();
     loading.fetchPriority = "low";
+    // 从设置 src 到解码兑现包含下载等待，不推断纯解码或主线程耗时。
+    const finish = startNodeTiming("thumbReady");
     loading.src = address;
     onCleanup(() => {
       current = false;
       if (image.value !== loading) loading.src = "";
     });
-    loading.decode().then(() => { if (current && toValue(file)?.url === path) image.value = loading; }, () => {
+    loading.decode().then(() => {
       if (!current || toValue(file)?.url !== path) return;
+      image.value = loading;
+      if (!finish) return;
+      // 仅用当前图片查浏览器已有的资源时序，地址不出插件。缓存命中、时序缺失或受限时只记就绪。
+      let resource: PerformanceResourceTiming | undefined;
+      try {
+        const entry = performance.getEntriesByName(loading.src, "resource").at(-1) as PerformanceResourceTiming | undefined;
+        if (entry?.initiatorType === "img" && entry.transferSize > 0 && entry.responseStart > 0) resource = entry;
+      } catch { /* 部分 WebView 不提供资源时序。 */ }
+      finish(1, true, resource?.responseStart, resource?.responseEnd);
+    }, () => {
+      if (!current || toValue(file)?.url !== path) return;
+      finish?.(1, false);
       image.value = undefined;
       failed.value = path;
     });

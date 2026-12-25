@@ -63,7 +63,7 @@
       <template v-for="type in missingNodeTypes" :key="type" #[`node-${type}`]>
         <component :is="remoteWrapper(type)" />
       </template>
-      <background v-if="canvasId" :gap="16" patternColor="var(--el-border-color)" />
+      <background v-if="canvasId" :gap="16" patternColor="var(--canvasDot)" />
       <alignmentGuides :paths="nodeAlignment.paths" />
       <div v-if="!canvasId" class="canvasOverlay" role="status" @contextmenu.prevent @dragover.prevent @drop.prevent>
         {{ canvasMenuRef?.loadError || "从左上角打开一个画布，就可以开始创作啦" }}
@@ -72,7 +72,7 @@
         v-if="active && !settingsVisible && project?.directory && canvasReady && !flow.getNodes.value.length"
         :availableNodes="availableNodes"
         @create="createEmptyNode" />
-      <canvasViewportHint v-if="active && !settingsVisible && project?.directory && canvasReady" :key="canvasId" />
+      <canvasViewportHint v-if="active && !settingsVisible && project?.directory && canvasReady" ref="viewportHintRef" :key="canvasId" />
       <canvasMenu ref="canvasMenuRef" v-model:canvasId="canvasId" :directory="project?.directory" :initialCanvasId="initialCanvasId" :preferredCanvasId="preferredCanvasId" :activateCanvas="activateCanvas" :flushSave="flushCanvases ?? flushCanvasSave" :beforeApply="() => firstTypesSettled" :setRevision="setDiskRevision" :getDraft="getCanvasDraft">
         <assetLibrary v-if="!publicWeb" ref="assetLibraryRef" v-model="assetsVisible" :directory="project?.directory" />
         <!-- 保存失败后常驻在画布菜单下方，保存成功才消失；悬停显示原因。 -->
@@ -157,6 +157,7 @@
 </template>
 
 <script setup lang="ts">
+import { markSnapshotFrame, startTiming } from "@/lib/performanceDiagnostics";
 import { notifyPluginChange } from "@/lib/pluginChanges";
 import { t, translate } from "@toonflow/i18n/vue";
 import { computed, defineComponent, h, inject, markRaw, nextTick, onBeforeUnmount, onMounted, onScopeDispose, provide, ref, shallowReactive, shallowRef, watch, type Component, type Ref } from "vue";
@@ -184,6 +185,7 @@ import {
 } from "@vue-flow/core";
 import { Background } from "@vue-flow/background";
 import { useCanvasTools } from "./useCanvasTools";
+import { createDragSnapshot } from "./dragSnapshot";
 import { useNodeAlignment } from "./nodeAlignment";
 import type { CanvasContext } from "@toonflow/tool-canvas/runtime";
 import { loadNodeComponent, unloadNodeComponent } from "./loadNodeComponent";
@@ -245,6 +247,7 @@ const canvasId = ref("");
 const nodeMenuRef = ref<InstanceType<typeof nodeMenu>>();
 const canvasMenuRef = ref<InstanceType<typeof canvasMenu>>();
 const canvasControlsRef = ref<InstanceType<typeof canvasControls>>();
+const viewportHintRef = ref<InstanceType<typeof canvasViewportHint>>();
 const selectionToolbarRef = ref<InstanceType<typeof selectionToolbar>>();
 const nodeSearchRef = ref<InstanceType<typeof nodeSearch>>();
 const nodeTypes = shallowRef<NodeTypesObject>({ canvasGroup: markRaw(groupNode) });
@@ -341,6 +344,7 @@ const canvasDragHost = globalThis as typeof globalThis & { [canvasDragCountKey]?
 const nodeAlignment = useNodeAlignment(flow);
 const pendingPositions = new Map<GraphNode, XYPosition>();
 let dragFrame: number | undefined;
+let finishDragFirst: ReturnType<typeof startTiming>;
 // 拖拽态用非响应式布尔值隔离，避免起拖/松手唤醒全画布 N 个 stopPosition watcher；
 // 仅需隐藏的 2 个浮层组件（nodeMenu / selectionToolbar）订阅窄 ref uiDragging。
 let canvasDragging = false;
@@ -357,8 +361,43 @@ let selectionBoxElement: HTMLElement | undefined;
 const draggingNodeIds = new Set<string>();
 const dragStartPositions = new Map<string, XYPosition>();
 const pendingDragChanges = new Map<Node | Edge, { save: boolean; history: boolean }>();
-const endedDragPositions = new Map<string, XYPosition>();
+const endedDragPositions = new Map<Node, XYPosition>();
 let dragSequence = 0;
+let pendingDragFinish: (() => void) | undefined;
+const interruptedIds = new Set<string>();
+let dragEvents: AbortController | undefined;
+let dragSource: "selection" | "node" | undefined;
+let dragBinding = "";
+// 只在真实 Mac 本地桌面启用。关闭此常量即可恢复原绘制路径，不改变用户的画布合成偏好。
+const snapshotEnabled = actualPlatform.isLocalDesktop && actualPlatform.isMac;
+const dragImages = new Map<string, () => HTMLImageElement | undefined>();
+let snapshotPending = false;
+let snapshot: ReturnType<typeof createDragSnapshot>;
+let snapshotInvalid = false;
+if (snapshotEnabled) {
+  provide("registerCanvasDragImage", (id: string, read: () => HTMLImageElement | undefined) => {
+    dragImages.set(id, read);
+    return () => { if (dragImages.get(id) === read) dragImages.delete(id); };
+  });
+}
+
+function releaseSnapshot() {
+  snapshot?.release();
+  snapshot = undefined;
+  snapshotPending = snapshotInvalid = false;
+  canvasElement.value?.removeAttribute("data-drag-snapshot");
+}
+
+function invalidateSnapshot() {
+  if (!snapshot || !bypassDragging) return;
+  snapshotInvalid = true;
+  // 即使指针静止也要在本次绘制前恢复，消化已排队的那一帧。
+  flushDragVisualFrame();
+}
+
+function currentDragBinding() {
+  return JSON.stringify([project.value?.directory, canvasId.value, props.runtimeKey]);
+}
 
 function setGlobalDrag(active: boolean) {
   if (active === globalDragMarked) return;
@@ -401,6 +440,7 @@ provide("registerCanvasDragListener", registerCanvasDragListener);
 provide("registerCanvasDragEnd", registerCanvasDragEnd);
 provide("canvasDragging", () => canvasDragging);
 provide("canvasMiniMapVisible", miniMapVisible);
+provide("videoDurationControl", computed(() => generalSettings.value.videoDurationControl));
 
 function clearDragFrame() {
   if (dragFrame !== undefined) cancelAnimationFrame(dragFrame);
@@ -457,17 +497,14 @@ function restoreDragVisuals() {
     selectionBoxElement = undefined;
   }
   for (const state of dragStates.values()) {
-    if (!state.el || !state.bypassWritten) continue;
+    if (!state.el || (!state.bypassWritten && !snapshot)) continue;
     const live = flow.findNode(state.id);
-    if (!live || live !== state.node) {
-      if (state.el.style.transform !== state.startTransform) state.el.style.transform = state.startTransform;
-      continue;
-    }
+    if (live !== state.node || !state.el.isConnected) continue;
     const world = getNodeWorldPosition(live);
     const unchanged = world.x === state.startComputedX && world.y === state.startComputedY && live.parentNode === state.parentId;
     if (unchanged) {
       if (state.el.style.transform !== state.startTransform) state.el.style.transform = state.startTransform;
-    } else if (state.el.style.transform.startsWith("translate3d(")) {
+    } else if (snapshot || state.el.style.transform.startsWith("translate3d(")) {
       // Vue Flow 尚未重渲（如立即重开拖拽或同步回退）时，同步到最新世界坐标而非回滚到拖拽前。
       state.el.style.transform = `translate(${world.x}px, ${world.y}px)`;
     }
@@ -482,6 +519,7 @@ function clearMarkedDragElements() {
 function ensureDragNodeState(node: GraphNode) {
   let state = dragStates.get(node.id);
   if (state) return state;
+  snapshotInvalid = true;
   const el = flow.vueFlowRef.value?.querySelector<HTMLElement>(`.vue-flow__node[data-id="${CSS.escape(node.id)}"]`) ?? undefined;
   state = {
     id: node.id,
@@ -531,53 +569,71 @@ function flushDragVisualFrame() {
     nodeAlignment.snap(moved, false);
     return;
   }
+  paintBypassFrame(false);
+}
+
+function paintBypassFrame(final: boolean) {
+  const finishCompose = startTiming("dragCompose");
   const lead = getLeadDelta();
+  // 位图、逐节点回退、边、框选和末次坐标提交共用这一次吸附。
   const snap = nodeAlignment.snapDelta(lead.x, lead.y, false);
-  for (const state of dragStates.values()) {
+  const dx = lead.x + snap.dx, dy = lead.y + snap.dy;
+  const root = canvasElement.value;
+  const candidate = snapshotPending || !!snapshot;
+  let uniform = candidate && !snapshotInvalid;
+  if (candidate) for (const state of dragStates.values()) {
     resolveWorldDelta(state);
-    if (!state.el) continue;
-    state.el.style.transform = `translate3d(${state.startComputedX + state.worldDeltaX + snap.dx}px, ${state.startComputedY + state.worldDeltaY + snap.dy}px, 0px)`;
-    state.bypassWritten = true;
+    if (uniform && ((state.isRoot && state.node.draggable === false) || Math.abs(state.worldDeltaX - lead.x) > 1e-6 || Math.abs(state.worldDeltaY - lead.y) > 1e-6
+      || state.node.parentNode !== state.parentId || state.node.expandParent || state.node.resizing
+      || (!state.node.hidden && !state.el?.isConnected) || flow.findNode(state.id) !== state.node)) uniform = false;
   }
-  if (selectionBoxElement) {
-    selectionBoxElement.style.translate = `${lead.x + snap.dx}px ${lead.y + snap.dy}px`;
+  const zoom = candidate ? flow.viewport.value.zoom : 1;
+  if (snapshotPending && uniform && root && !final) {
+    const sequence = dragSequence;
+    snapshot = createDragSnapshot(root, dragStates, flow.edges.value, zoom, dragImages, () => {
+      if (sequence === dragSequence && root === canvasElement.value) invalidateSnapshot();
+    });
   }
+  let painted = false;
+  if (snapshot && uniform) {
+    try { painted = snapshot.move(dx, dy, zoom); }
+    catch { painted = false; }
+  }
+  if (painted) {
+    if (!final) markSnapshotFrame();
+    if (snapshotPending) root?.setAttribute("data-drag-snapshot", "active");
+    snapshotPending = false;
+  } else {
+    // 先把真节点补到当前帧，再移除代理和临时边。失败只切换绘制方式，旁路和历史分组一直保留到松手。
+    for (const state of dragStates.values()) {
+      if (!candidate) resolveWorldDelta(state);
+      if (!state.el || (candidate && flow.findNode(state.id) !== state.node)) continue;
+      state.el.style.transform = `translate3d(${state.startComputedX + state.worldDeltaX + snap.dx}px, ${state.startComputedY + state.worldDeltaY + snap.dy}px, 0px)`;
+      state.bypassWritten = true;
+    }
+    if (snapshot) startTiming("snapshotExit")?.();
+    if (snapshot || snapshotPending) releaseSnapshot();
+  }
+  if (selectionBoxElement) selectionBoxElement.style.translate = `${dx}px ${dy}px`;
+  finishCompose?.(dragStates.size);
+  finishDragFirst?.(dragStates.size);
+  finishDragFirst = undefined;
+  return snap;
 }
 
 function commitBypassPositions() {
-  if (!bypassDragging) return undefined;
-  if (dragFrame !== undefined) {
-    cancelAnimationFrame(dragFrame);
-    dragFrame = undefined;
-  }
-  const lead = getLeadDelta();
-  const snap = nodeAlignment.snapDelta(lead.x, lead.y, false);
-  const committed = new Map<string, XYPosition>();
-  let movedAny = false;
+  if (!bypassDragging) return;
+  clearDragFrame();
+  const snap = paintBypassFrame(true);
+  bypassDragging = false;
   for (const state of dragStates.values()) {
     const node = flow.findNode(state.id);
-    if (!node || node !== state.node || node.draggable === false) continue;
-    resolveWorldDelta(state);
-    // 仅根节点（或没有被拖动祖先的节点）叠加吸附偏移；子节点保持相对坐标，避免随父组双倍偏移。
-    const addSnap = state.isRoot;
-    const nextX = state.latestX + (addSnap ? snap.dx : 0);
-    const nextY = state.latestY + (addSnap ? snap.dy : 0);
-    if (nextX === state.startX && nextY === state.startY) continue;
-    const position = { x: nextX, y: nextY };
-    state.hasMove = true;
-    node.position = position;
-    committed.set(state.id, position);
-    endedDragPositions.set(state.id, position);
-    queueDragChange(node, true, true);
-    movedAny = true;
+    if (node !== state.node || node.draggable === false || node.parentNode !== state.parentId || !state.hasMove) continue;
+    // 组内子节点跟随父级，仅根叠加吸附。未移动的子节点不写回相对坐标。
+    const x = state.latestX + (state.isRoot ? snap.dx : 0);
+    const y = state.latestY + (state.isRoot ? snap.dy : 0);
+    if (x !== state.startX || y !== state.startY) node.position = { x, y };
   }
-  if (selectionBoxElement) {
-    selectionBoxElement.style.translate = "";
-    selectionBoxElement = undefined;
-  }
-  bypassDragging = false;
-  if (movedAny) canvasHistory.record();
-  return committed;
 }
 
 function flushDragPositions() {
@@ -592,18 +648,26 @@ function flushDragPositions() {
 onScopeDispose(() => {
   clearDragFrame();
   restoreDragVisuals();
+  releaseSnapshot();
+  dragEvents?.abort();
+  dragImages.clear();
   clearMarkedDragElements();
   setGlobalDrag(false);
 });
 // 画布自己应用节点和连线的变化（applyDefault 为 false）：Vue Flow 默认把每条变化拿到整个节点数组里逐个找，
 // 几千个节点一起量完尺寸时是平方级，打开这类画布要多卡几百毫秒。尺寸 Vue Flow 量完已经直接写进节点，
 // 只有缩放手柄（NodeResizer）和 expandParent 还要它另行处理，画布都没用到，其余变化照常交给它。
-flow.onNodesChange(changes => {
-  if (!changes.length) return;
+flow.onNodesChange(incoming => {
+  if (!incoming.length) return;
   // 拖动复制要在同一事件中还原原件，expandParent 要由 Vue Flow 调整父节点，保留同步路径；
   // 其余拖拽移动直接走 DOM transform 旁路，松手时一次性批写回并保持吸附结果。
-  const allPosition = changes.every(change => change.type === "position");
-  if (allPosition && !dragCopy && changes.every(change => change.dragging && change.position)) {
+  // 失焦、切画布等提前收尾后，忽略旧手势迟到的移动与松手，不把同 id 坐标写给新实例。
+  const changes = interruptedIds.size || pendingDragFinish
+    ? incoming.filter(change => change.type !== "position" || change.dragging === undefined
+      || !(interruptedIds.has(change.id) || draggingNodeIds.has(change.id)))
+    : incoming;
+  if (!changes.length) return;
+  if (canvasDragging && !dragCopy && changes.every(change => change.type === "position") && changes.every(change => change.dragging && change.position)) {
     const hasExpandParent = changes.some(change => flow.findNode(change.id)?.expandParent);
     if (!hasExpandParent) {
       bypassDragging = true;
@@ -618,30 +682,33 @@ flow.onNodesChange(changes => {
       dragFrame ??= requestAnimationFrame(flushDragVisualFrame);
       return;
     }
-    if (bypassDragging) commitBypassPositions();
-  }
-  let committed: Map<string, XYPosition> | undefined;
-  if (bypassDragging && changes.some(change => change.type === "position" && !change.dragging)) {
-    for (const change of changes) {
-      if (change.type !== "position" || change.dragging || !change.position) continue;
-      const state = dragStates.get(change.id);
-      if (state) {
-        state.latestX = change.position.x;
-        state.latestY = change.position.y;
-        state.hasMove = true;
-      }
+    if (snapshotPending || snapshot) {
+      snapshotInvalid = true;
+      if (bypassDragging) flushDragVisualFrame();
+      else releaseSnapshot();
     }
-    committed = commitBypassPositions();
+    bypassDragging = false;
   }
-  const filtered = changes.filter(change => change.type !== "dimensions" || change.updateStyle || change.resizing !== undefined || flow.findNode(change.id)?.expandParent);
+  const filtered = changes.filter(change => {
+    if (change.type === "dimensions") {
+      viewportHintRef.value?.checkAfterNodeChange();
+      return change.updateStyle || change.resizing !== undefined || flow.findNode(change.id)?.expandParent;
+    }
+    if (!bypassDragging || change.type !== "position") return true;
+    const state = dragStates.get(change.id);
+    if (!state) return true;
+    // Vue Flow 的结束事件可能只带 dragging=false。吸收有坐标的末帧，留给 stop 唯一提交，禁止 apply 再写一遍。
+    if (change.position) {
+      if (change.dragging) dragFrame ??= requestAnimationFrame(flushDragVisualFrame);
+      state.latestX = change.position.x;
+      state.latestY = change.position.y;
+      state.hasMove = true;
+    }
+    return false;
+  });
   if (!filtered.length) return;
-  if (!committed && pendingPositions.size) flushDragPositions();
-  const rest = committed
-    ? filtered.map(change => change.type === "position" && committed!.has(change.id)
-      ? { ...change, position: committed!.get(change.id) }
-      : change)
-    : filtered;
-  flow.applyNodeChanges(rest);
+  if (pendingPositions.size) flushDragPositions();
+  flow.applyNodeChanges(filtered);
 });
 flow.onEdgesChange(changes => flow.applyEdgeChanges(changes));
 const deferredNodes = useDeferredNodes(flow, () => canvasDragging, ids => canvasHistory.syncBaseline(ids));
@@ -671,10 +738,24 @@ function finishDragCopy() {
 
 function beginCanvasDrag(nodes: GraphNode[]) {
   if (!canvasDragging) {
+    finishDragFirst = startTiming("dragFirst");
     canvasDragging = true;
     uiDragging.value = true;
     setGlobalDrag(true);
     dragSequence++;
+    endedDragPositions.clear();
+    interruptedIds.clear();
+    if (snapshotEnabled) {
+      dragEvents = new AbortController();
+      const { signal } = dragEvents;
+      window.addEventListener("blur", interruptCanvasDrag, { signal });
+      window.addEventListener("pointercancel", interruptCanvasDrag, { signal, capture: true });
+      window.addEventListener("pagehide", interruptCanvasDrag, { signal });
+      document.addEventListener("visibilitychange", checkDragVisibility, { signal });
+    }
+    dragBinding = currentDragBinding();
+    snapshotInvalid = false;
+    canvasHistory.beginDrag(nodes);
     dragStartPositions.clear();
     pendingDragChanges.clear();
     dragStates.clear();
@@ -690,7 +771,8 @@ function beginCanvasDrag(nodes: GraphNode[]) {
     const id = element.dataset.id ?? "";
     if (movingIds.has(id)) nodeElementMap.set(id, element);
   }
-  selectionBoxElement = flow.vueFlowRef.value?.querySelector<HTMLElement>(".vue-flow__nodesselection") ?? undefined;
+  // 对选框内层施加世界差量，保留外层已有的视口变换。
+  selectionBoxElement = flow.vueFlowRef.value?.querySelector<HTMLElement>(snapshotEnabled ? ".vue-flow__nodesselection-rect" : ".vue-flow__nodesselection") ?? undefined;
   const newlyMarked: string[] = [];
   for (const node of moving) {
     if (!draggingNodeIds.has(node.id)) newlyMarked.push(node.id);
@@ -705,6 +787,8 @@ function beginCanvasDrag(nodes: GraphNode[]) {
         parentId = byId.get(parentId)?.parentNode;
       }
       const el = nodeElementMap.get(node.id);
+      // 播放器收到拖动通知后会按原规则停播，必须在通知前判断起拖时是否正在点播。
+      if (snapshotEnabled && (node.expandParent || node.resizing || el?.querySelector(".playerActive, .editingFrame"))) snapshotInvalid = true;
       dragStates.set(node.id, {
         id: node.id,
         node,
@@ -742,26 +826,56 @@ function queueDragChange(element: Node | Edge, save: boolean, history: boolean) 
 
 function finishCanvasDrag(nodes: GraphNode[] = [], immediate = false) {
   if (!canvasDragging) return;
-  flushDragPositions();
+  if (pendingDragFinish) {
+    if (immediate) pendingDragFinish();
+    return;
+  }
+  dragEvents?.abort();
+  dragEvents = undefined;
+  if (immediate) for (const id of draggingNodeIds) interruptedIds.add(id);
+  const root = canvasElement.value;
+  const sameCanvas = () => root === canvasElement.value && dragBinding === currentDragBinding();
+  // 收尾含原有 nextTick 等待；没有执行首帧的短拖动不算首帧样本。
+  const finishEnd = startTiming("dragEnd");
+  finishDragFirst = undefined;
+  if (sameCanvas()) flushDragPositions();
+  else clearDragFrame();
   const copied = !!dragCopy;
   finishDragCopy();
-  if (!copied && nodes.length) finishGroupDrag(flow.getNodes.value, nodes.filter(mediaResults.isPersistent));
+  if (sameCanvas()) {
+    for (const state of dragStates.values()) {
+      if (state.node.dragging && flow.findNode(state.id) === state.node) state.node.dragging = false;
+    }
+    if (!copied && nodes.length) {
+      const live = nodes.flatMap(({ id }) => {
+        const node = flow.findNode(id);
+        return node && dragStates.get(id)?.node === node && mediaResults.isPersistent(node) ? [node] : [];
+      });
+      if (live.length) finishGroupDrag(flow.getNodes.value, live);
+    }
+  }
   nodeAlignment.stop();
   const sequence = dragSequence;
   const finish = () => {
     if (!canvasDragging || sequence !== dragSequence) return;
-    for (const [id, position] of dragStartPositions) {
+    pendingDragFinish = undefined;
+    const current = sameCanvas();
+    if (current) for (const [id, position] of dragStartPositions) {
       const node = flow.findNode(id);
-      if (!node || (node.position.x === position.x && node.position.y === position.y)) continue;
-      endedDragPositions.set(id, { ...node.position });
+      if (!node || node !== dragStates.get(id)?.node || (node.position.x === position.x && node.position.y === position.y)) continue;
+      endedDragPositions.set(node, { ...node.position });
       queueDragChange(node, true, true);
     }
     const endedIds = [...draggingNodeIds];
     canvasDragging = false;
+    dragSource = undefined;
     uiDragging.value = false;
     bypassDragging = false;
     setGlobalDrag(false);
+    // nextTick 后再交还真实节点和边。立即切换或连续起拖时按实时世界坐标纠正尚未刷新的 DOM。
+    // 恢复函数只处理与起拖时仍为同一实例的节点，切画布时不碰替换后的同名节点。
     restoreDragVisuals();
+    releaseSnapshot();
     dragStates.clear();
     dragLeadIds.length = 0;
     draggingNodeIds.clear();
@@ -777,24 +891,33 @@ function finishCanvasDrag(nodes: GraphNode[] = [], immediate = false) {
     let save = false;
     let history = false;
     for (const [element, options] of changes) {
-      if (deferredNodes.mounting.has(element.id) || !collab.changed(element)) continue;
+      if (!current || flow.findNode(element.id) !== element || deferredNodes.mounting.has(element.id) || !collab.changed(element)) continue;
       save ||= options.save;
       history ||= options.history;
     }
-    if (save || changedWhilePaused) {
+    if (current && (save || changedWhilePaused)) {
       changedWhilePaused = false;
       scheduleCanvasSave();
     }
-    if (history) canvasHistory.record();
-    void canvasHistory.finishDrag(history);
-    void nextTick(() => endedDragPositions.clear());
+    canvasHistory.finishDrag(history);
+    void nextTick(() => { if (sequence === dragSequence) endedDragPositions.clear(); });
+    finishEnd?.(endedIds.length);
   };
+  pendingDragFinish = finish;
   if (immediate) finish();
   else void nextTick(finish);
 }
 
-flow.onNodeDragStart(({ event, nodes }) => {
+// 仅响应已选节点或选框本体的拖动。两套通知共用一个序列，先到的一套负责更新和收尾，划框期间不建图。
+function startDrag(source: "node" | "selection", event: MouseEvent | TouchEvent, dragged: GraphNode[]) {
+  if (canvasDragging && !pendingDragFinish && dragSource !== source) return;
   if (canvasDragging) finishCanvasDrag([], true);
+  const nodes = !snapshotEnabled ? dragged : dragged.flatMap(({ id }) => {
+    const node = flow.findNode(id);
+    return node && node.draggable !== false ? [node] : [];
+  });
+  if (!nodes.length) return;
+  dragSource = source;
   beginCanvasDrag(nodes);
   nodeAlignment.start(nodes);
   if (!props.active || props.settingsVisible) return;
@@ -802,15 +925,53 @@ flow.onNodeDragStart(({ event, nodes }) => {
   const withEdges = shortcutPressed(event, shortcuts.duplicateOnDrag, pressedCodes);
   if (withEdges || shortcutPressed(event, shortcuts.copyOnDrag, pressedCodes)) {
     dragCopy = selectionToolbarRef.value?.startDragCopy(nodes.filter(mediaResults.isPersistent), withEdges);
+    return;
   }
-});
-// 旁路拖拽时吸附已在 rAF 内完成；仅拖动复制 / expandParent 同步路径在此执行。
-flow.onNodeDrag(({ nodes }) => {
-  if (bypassDragging || dragFrame !== undefined) return;
+  if (snapshotEnabled && !snapshotInvalid && !event.altKey && !flow.connectionStartHandle.value && !flow.userSelectionActive.value
+    && !document.activeElement?.matches("input, textarea, select, [contenteditable=true], [contenteditable=plaintext-only]")
+    && !(event.target instanceof Element && event.target.closest(".resizeCorner, .vue-flow__handle, .nodrag"))) {
+    snapshotPending = true;
+    canvasElement.value?.setAttribute("data-drag-snapshot", "pending");
+  }
+}
+
+// 旁路拖拽时吸附已在 rAF 内完成，仅拖动复制和 expandParent 同步路径在此执行。
+function updateDrag(source: "node" | "selection", nodes: GraphNode[]) {
+  if (dragSource !== source || pendingDragFinish || bypassDragging || dragFrame !== undefined) return;
   nodeAlignment.snap(nodes, !!dragCopy);
   dragCopy?.update();
-});
-flow.onNodeDragStop(({ nodes }) => finishCanvasDrag(nodes));
+}
+
+function stopDrag(source: "node" | "selection", nodes: GraphNode[]) {
+  if (source === dragSource) finishCanvasDrag(nodes);
+  interruptedIds.clear();
+}
+
+flow.onNodeDragStart(({ event, nodes }) => startDrag("node", event, nodes));
+flow.onNodeDrag(({ nodes }) => updateDrag("node", nodes));
+flow.onNodeDragStop(({ nodes }) => stopDrag("node", nodes));
+if (snapshotEnabled) {
+  flow.onSelectionDragStart?.(({ event, nodes }) => startDrag("selection", event, nodes));
+  flow.onSelectionDrag?.(({ nodes }) => updateDrag("selection", nodes));
+  flow.onSelectionDragStop?.(({ nodes }) => stopDrag("selection", nodes));
+}
+
+function interruptCanvasDrag() {
+  if (!canvasDragging) return;
+  // 失焦和指针取消也会提交末帧。仅把确实移动且父级未变的根交给原分组收尾，切画布和远端替换除外。
+  const moved = dragLeadIds.flatMap(id => {
+    const state = dragStates.get(id);
+    return state?.isRoot && state.hasMove && state.node.parentNode === state.parentId
+      && (state.latestX !== state.startX || state.latestY !== state.startY) ? [state.node] : [];
+  });
+  finishCanvasDrag(moved, true);
+}
+function checkDragVisibility() {
+  if (document.hidden) interruptCanvasDrag();
+}
+if (snapshotEnabled) {
+  watch([() => flow.viewport.value.zoom, showEdges], invalidateSnapshot, { flush: "post" });
+}
 const canvasHistory = useCanvasHistory(flow, mediaResults.isPersistent, () =>
   project.value?.directory && canvasId.value ? JSON.stringify([project.value.directory, canvasId.value]) : ""
 );
@@ -1502,6 +1663,7 @@ async function writeCanvas(directory: string, fileName: string, text: string) {
   const isCurrent = () => directory === project.value?.directory && fileName === canvasId.value;
   for (let attempt = 0; attempt < 5; attempt++) {
     if (diskRevision) {
+      const finishWrite = startTiming("write");
       try {
         writingText = text;
         const revision = await files.writeTextSnapshot(fileName, text, { revision: diskRevision, encoding: "utf-8" });
@@ -1511,6 +1673,7 @@ async function writeCanvas(directory: string, fileName: string, text: string) {
         if (!axios.isAxiosError<{ data?: { code?: string } }>(error) || error.response?.status !== 409 || error.response.data.data?.code !== "ESTALE") throw error;
       } finally {
         writingText = undefined;
+        finishWrite?.();
       }
     }
     const snapshot = await files.readTextSnapshot(fileName).catch((error: unknown) => {
@@ -1519,7 +1682,9 @@ async function writeCanvas(directory: string, fileName: string, text: string) {
     if (!isCurrent()) throw new Error("画布已切换，未合并其他窗口的修改");
     // 画布文件已在别处删除或移动：按本页内容只新建不覆盖，修改不丢；不知道新文件的版本，下次保存先读再写。
     if (!snapshot) {
-      await files.write(fileName, text, true);
+      const finishWrite = startTiming("write");
+      try { await files.write(fileName, text, true); }
+      finally { finishWrite?.(); }
       if (isCurrent()) [diskRevision, diskText] = [undefined, text];
       ElMessage.warning({ message: "画布文件已在其他窗口或设备上删除或移动，已按当前窗口的内容重新创建", grouping: true });
       return text;
@@ -1547,16 +1712,24 @@ const saveCanvas = debounce((directory: string, fileName: string) => {
   const isCurrent = () => directory === project.value?.directory && fileName === canvasId.value;
   // ACT: 同页保存按顺序完成，防止慢请求覆盖后续修改；多个页面的并发编辑由 writeCanvas 按磁盘版本合并。
   // 排在前面的写入完成后才比较，前一次写入还没落盘时撤销回原样，仍会写回。
+  const finishWait = startTiming("saveWait");
   saving = saving.then(async () => {
+    finishWait?.();
+    // 每笔保存只记一次结果，冲突重试另计写请求，跳过相同内容不计入成功率。
+    let finishSave: ReturnType<typeof startTiming>;
     try {
       if (!isCurrent()) {
+        finishSave = startTiming("save");
         if (!queuedDiskRevision) throw new Error("画布已切换，无法确认文件版本，未覆盖画布");
-        await useWorkspaceFiles(directory).writeTextSnapshot(fileName, queuedText, { revision: queuedDiskRevision, encoding: "utf-8" });
+        const finishWrite = startTiming("write");
+        try { await useWorkspaceFiles(directory).writeTextSnapshot(fileName, queuedText, { revision: queuedDiskRevision, encoding: "utf-8" }); }
+        finally { finishWrite?.(); }
       } else {
         // 前一笔写入可能刚合并了别处的修改，不能拿合并前的排队内容配合并后的磁盘版本。
         const textVersion = savedTextVersion;
         const text = queuedVersion === textVersion ? queuedText : mediaResults.serialize();
         if (text !== savedText) {
+          finishSave = startTiming("save");
           const written = await writeCanvas(directory, fileName, text);
           if (isCurrent() && textVersion === savedTextVersion) savedText = written;
         }
@@ -1567,7 +1740,9 @@ const saveCanvas = debounce((directory: string, fileName: string) => {
         canvasDirty.value = false;
         collab.saved();
       }
+      finishSave?.();
     } catch (err) {
+      finishSave?.(1, false);
       saveError = err;
       // 没收到响应（断网、超时）时不知道服务端写没写进去，之后不再按上次的内容跳过。
       if (!axios.isAxiosError(err) || !err.response) savedText = undefined;
@@ -1658,6 +1833,12 @@ watch(
   () => [...persistentNodes.value, ...flow.edges.value.filter(mediaResults.isPersistent)],
   (elements, previous) => {
     if (previous?.length === elements.length && elements.every((item, index) => item === previous[index])) return;
+    viewportHintRef.value?.checkAfterNodeChange();
+    if (canvasDragging && !pendingDragFinish) {
+      // 复用结构监听处理远端删除和同 id 替换。边集合变化则只撤掉临时绘制。
+      if ([...dragStates.values()].some(state => flow.findNode(state.id) !== state.node)) finishCanvasDrag([], true);
+      else invalidateSnapshot();
+    }
     const current = new Set<Node | Edge>(elements);
     // 仅由他人增删引起的列表变化不保存、不记入撤销；单纯调整顺序仍按本地修改处理。
     let changes = 0;
@@ -1684,6 +1865,8 @@ watch(
         return true;
       };
       const onStructureChange = () => {
+        if (snapshot) invalidateSnapshot();
+        if (isNode(element)) viewportHintRef.value?.checkAfterNodeChange();
         if (deferDuringDrag(true, true)) return;
         if (changed()) scheduleCanvasChange();
       };
@@ -1701,9 +1884,12 @@ watch(
             [() => element.position.x, () => element.position.y],
             (current, previous) => {
               if (!previous) return;
+              // 协作更新静止端点后，旧锚点不可继续用。自身松手写回时旁路已经关闭。
+              if (snapshot) invalidateSnapshot();
               if (canvasDragging && (draggingNodeIds.has(element.id) || element.dragging)) return;
-              const ended = endedDragPositions.get(element.id);
-              if (ended && ended.x === current[0] && ended.y === current[1]) { endedDragPositions.delete(element.id); return; }
+              const ended = endedDragPositions.get(element);
+              if (ended && ended.x === current[0] && ended.y === current[1]) { endedDragPositions.delete(element); return; }
+              viewportHintRef.value?.checkAfterNodeChange();
               if (changed()) scheduleCanvasChange();
             },
             { flush: "post" },
@@ -1776,6 +1962,7 @@ watch(
           ],
           ([width, height, interacting], [previousWidth, previousHeight]) => {
             dimensionsChanged ||= width !== previousWidth || height !== previousHeight;
+            if (snapshot && dimensionsChanged) invalidateSnapshot();
             if (!dimensionsChanged || interacting) return;
             dimensionsChanged = false;
             // ACT: 尺寸变化延后到拖动、缩放结束贴合，只调整祖先分组，不改变节点归属。
@@ -1869,7 +2056,15 @@ function flushCanvasSave(action?: () => Promise<void>): Promise<void> {
 async function saveCanvasState(action?: () => Promise<void>) {
   if (saveCancelled) throw new Error("画布保存已取消");
   if (collabPaused.value) throw new Error("协同连接已中断，画布已暂停保存");
-  flushDragPositions();
+  // 后台节点任务也会请求完整保存。让它等待同一轮松手或中断清理，避免拖动中途落坐标或截断手势。
+  if (snapshotEnabled && bypassDragging) {
+    const binding = dragBinding;
+    await new Promise<void>(resolve => {
+      const stop = registerCanvasDragEnd(() => { stop(); resolve(); });
+    });
+    if (saveCancelled || binding !== currentDragBinding()) throw new Error("画布保存已取消");
+    if (collabPaused.value) throw new Error("协同连接已中断，画布已暂停保存");
+  } else flushDragPositions();
   await Promise.all(persistentNodes.value.map((node) => useNodeEvent(node.id, flow).emit("save")));
   await nextTick();
   if (saveCancelled) throw new Error("画布保存已取消");
@@ -2564,7 +2759,7 @@ const defaultEdgeOptions = markRaw({
     display: grid;
     place-items: center;
     padding: 24px;
-    background: var(--el-bg-color);
+    background: var(--canvasGridBackground);
     color: var(--el-text-color-secondary);
     font-size: 14px;
     line-height: 1.6;
@@ -2576,18 +2771,27 @@ const defaultEdgeOptions = markRaw({
     will-change: transform;
   }
 
+  // opacity 保留布局、命中与句柄测量；快照与临时边全部就绪才隐藏原画面。
+  &[data-drag-snapshot="active"] :deep(.vue-flow__node[data-dragging-node]) {
+    opacity: 0 !important;
+    transition: none !important;
+  }
+  &[data-drag-snapshot="active"] :deep([data-snapshot-original]) {
+    visibility: hidden;
+  }
+
   // 框选拖动时节点通过 data-dragging-node 标记；超过 8 个节点时不强开合成层。
-  &[data-dragging-nodes][data-will-change] :deep(.vue-flow__node[data-dragging-node]) {
+  &[data-dragging-nodes]:not([data-drag-snapshot])[data-will-change] :deep(.vue-flow__node[data-dragging-node]) {
     will-change: transform;
   }
 
-  // 拖拽期间隐藏相连边（数据不变，松手即恢复）。
-  &[data-dragging-nodes] :deep(.vue-flow__edges) {
+  // 逐节点回退时沿用整层隐藏，快照模式保留静止边和跟随移动的路径。
+  &[data-dragging-nodes]:not([data-drag-snapshot]) :deep(.vue-flow__edges) {
     display: none !important;
   }
 
-  &[data-dragging-nodes] :deep(.vue-flow__node[data-dragging-node]),
-  &[data-dragging-nodes] :deep(.vue-flow__node.dragging) {
+  &[data-dragging-nodes]:not([data-drag-snapshot]) :deep(.vue-flow__node[data-dragging-node]),
+  &[data-dragging-nodes]:not([data-drag-snapshot]) :deep(.vue-flow__node.dragging) {
     border-radius: 0 !important;
     box-shadow: none !important;
     filter: none !important;
@@ -2595,8 +2799,8 @@ const defaultEdgeOptions = markRaw({
     transition: none !important;
   }
 
-  &[data-dragging-nodes] :deep(.vue-flow__node[data-dragging-node] > .nodeSkeleton :is(.contentCard, .el-card__body, .videoPlayer, .videoContent, .videoPreview, .posterImage, .imageEditor, .imageEditor img, .imageEditor .thumbnail)),
-  &[data-dragging-nodes] :deep(.vue-flow__node.dragging > .nodeSkeleton :is(.contentCard, .el-card__body, .videoPlayer, .videoContent, .videoPreview, .posterImage, .imageEditor, .imageEditor img, .imageEditor .thumbnail)) {
+  &[data-dragging-nodes]:not([data-drag-snapshot]) :deep(.vue-flow__node[data-dragging-node] > .nodeSkeleton :is(.contentCard, .el-card__body, .videoPlayer, .videoContent, .videoPreview, .posterImage, .imageEditor, .imageEditor img, .imageEditor .thumbnail)),
+  &[data-dragging-nodes]:not([data-drag-snapshot]) :deep(.vue-flow__node.dragging > .nodeSkeleton :is(.contentCard, .el-card__body, .videoPlayer, .videoContent, .videoPreview, .posterImage, .imageEditor, .imageEditor img, .imageEditor .thumbnail)) {
     border-radius: 0 !important;
     box-shadow: none !important;
     filter: none !important;
@@ -2636,6 +2840,8 @@ const defaultEdgeOptions = markRaw({
   }
 
   :deep(.vue-flow__nodesselection-rect) {
+    border-color: var(--uiFocus);
+    background-color: color-mix(in srgb, var(--el-color-primary) 6%, transparent);
     box-sizing: content-box;
     padding: 8px;
     margin: -8px;

@@ -3,7 +3,7 @@ import { useNode, useVueFlow } from "@vue-flow/core";
 import { nodeTools, z } from "@toonflow/nodes-scaffold/nodeTools";
 import { useNodeCollab, useNodePersistence, type NodePersistenceContext } from "@toonflow/nodes-scaffold/nodeDocument";
 import { findNodeModel, type NodeAudioRequest, type NodeImageRequest, type NodeMediaModel, type NodeMediaPrice, type NodeMediaPriceRequest, type NodeMediaResult, type NodeMediaTaskStatus, type NodeVideoRequest, type useNodeAi } from "@toonflow/nodes-scaffold/nodeAi";
-import { nextGenerationRatioOverride } from "@toonflow/nodes-scaffold/runtime";
+import { startNodeTiming, nextGenerationRatioOverride } from "@toonflow/nodes-scaffold/runtime";
 import type { NodeOutputs } from "@toonflow/nodes-scaffold/values";
 import { getNodeProviderLabel } from "./groupNodeModels";
 import { savedMediaSize } from "./mediaThumbnail";
@@ -154,7 +154,9 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
         if (value.canvasPath && value.canvasPath !== task.canvasPath) throw new Error("生成任务的原画布归属不一致");
         // ACT: 每次查询的网络延迟不同，开始时间只往前取，显示的秒数不会倒退。
         if (typeof value.elapsed === "number" && savedTasks()[0]?.taskId === task.taskId) {
-          progress.value = { startedAt: Math.min(progress.value?.startedAt ?? Infinity, Date.now() - value.elapsed) };
+          // 秒数由节点自己的时钟刷新，起点未变时避免重复触发响应式更新，仍继续检查并保存任务状态。
+          const nextStartedAt = Math.min(progress.value?.startedAt ?? Infinity, Date.now() - value.elapsed);
+          if (nextStartedAt !== progress.value?.startedAt) progress.value = { startedAt: nextStartedAt };
         }
         const before = JSON.stringify([task.state, task.resumable, task.providerData]);
         if (value.state) task.state = value.state;
@@ -163,7 +165,9 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
         if (before !== JSON.stringify([task.state, task.resumable, task.providerData])) {
           const current = getPersistence?.();
           if (!current) throw new Error("画布已关闭，无法保存任务状态");
-          await current.save(signal);
+          const finish = startNodeTiming("pollSave");
+          try { await current.save(signal); }
+          finally { finish?.(); }
         }
         if (task.state === "interrupted" && task.resumable === false) {
           throw new Error(value.result?.message || "生成已中断，请重新生成。");

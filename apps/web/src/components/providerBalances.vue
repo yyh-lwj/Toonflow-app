@@ -52,12 +52,13 @@ const otherProviderBalances = computed(() => providerBalances.value.flatMap(({ i
     font-family: inherit;
     font-size: 13px;
     white-space: nowrap;
-    background: var(--el-fill-color-light);
+    background: transparent;
     border: 1px solid transparent;
-    border-radius: 14px;
+    border-radius: var(--uiPillRadius);
     cursor: pointer;
 
-    &:hover { background: var(--el-fill-color); }
+    &:hover { background: var(--uiHover); }
+    &:focus-visible { outline: 2px solid var(--uiFocus); outline-offset: -2px; }
 
     .providerLabel {
       color: var(--el-text-color-secondary);

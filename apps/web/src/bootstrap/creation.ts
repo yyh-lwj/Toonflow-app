@@ -4,6 +4,7 @@ import { createPersistedState } from "pinia-plugin-persistedstate";
 import type { UserSession } from "@toonflow/multi-tenant-scaffold/member/types";
 import { actualPlatform } from "@/lib/platform";
 import { registerAppearance } from "@/lib/appearance";
+import { registerPerformanceDiagnostics } from "@/lib/performanceDiagnostics";
 import { pluginServerKey } from "@toonflow/plugin-server/vue";
 import { createPluginServerHost } from "@/lib/pluginServer";
 import { hasTenantModule, memberModules, tenantProvider, tenantWeb } from "@/pages/multiTenant/modules";
@@ -46,6 +47,7 @@ export async function createCreationApp(session: UserSession): Promise<App<Eleme
   if (!session.enabled) app.onUnmount(registerAnonymousData());
   app.onUnmount(registerDownloads());
   if (actualPlatform.isLocalDesktop && !session.enabled) {
+    app.onUnmount(registerPerformanceDiagnostics());
     app.onUnmount(registerDesktopProtocol());
     app.onUnmount(registerDesktopAutoUpdate());
   }

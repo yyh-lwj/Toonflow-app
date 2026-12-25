@@ -303,7 +303,7 @@ function showError(error: unknown, fallback: string) {
     align-items: center;
     gap: 4px;
 
-    .el-button { margin: 0; }
+    .el-button { margin: 0; border-radius: var(--uiPillRadius); }
   }
 
   .fileInput {

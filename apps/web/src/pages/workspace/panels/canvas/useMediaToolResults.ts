@@ -1,3 +1,4 @@
+import { startTiming } from "@/lib/performanceDiagnostics";
 import { provide, shallowReactive, toRaw } from "vue";
 import { isNode, type Edge, type Node, type useVueFlow } from "@vue-flow/core";
 import type { MediaToolResults, MediaToolResultState } from "@toonflow/node-shared/mediaTools";
@@ -24,9 +25,12 @@ export function useMediaToolResults(flow: ReturnType<typeof useVueFlow>) {
   // 自动保存只要文本：直接从原始对象序列化一次，
   // 不用 toObject 先序列化再解析出一份副本（几千个节点时多花约 50 毫秒，这份副本随后还要回收）。
   function serialize() {
-    const nodes = toRaw(flow.nodes.value).filter(isPersistent).map(node => persistentFields(node, nodeRuntimeFields));
-    const edges = toRaw(flow.edges.value).filter(isPersistent).map(edge => persistentFields(edge, edgeRuntimeFields));
-    return `${JSON.stringify({ toonflowCanvas: true, nodes, edges, viewport: toRaw(flow.viewport.value) }, null, 2)}\n`;
+    const finish = startTiming("serialize");
+    try {
+      const nodes = toRaw(flow.nodes.value).filter(isPersistent).map(node => persistentFields(node, nodeRuntimeFields));
+      const edges = toRaw(flow.edges.value).filter(isPersistent).map(edge => persistentFields(edge, edgeRuntimeFields));
+      return `${JSON.stringify({ toonflowCanvas: true, nodes, edges, viewport: toRaw(flow.viewport.value) }, null, 2)}\n`;
+    } finally { finish?.(); }
   }
 
   const results: MediaToolResults = {

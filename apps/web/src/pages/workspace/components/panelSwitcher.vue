@@ -32,12 +32,12 @@ async function switchPanel(value: string | number | boolean) {
 .panelSwitcher {
   --el-segmented-color: var(--el-text-color-secondary);
   --el-segmented-item-selected-color: var(--el-text-color-primary);
-  --el-segmented-item-selected-bg-color: var(--el-fill-color-dark);
-  --el-segmented-item-hover-bg-color: var(--el-fill-color-light);
+  --el-segmented-item-selected-bg-color: var(--uiSelected);
+  --el-segmented-item-hover-bg-color: var(--uiHover);
   --el-segmented-item-active-bg-color: var(--el-fill-color);
   padding: 2px 4px;
-  border: 1px solid var(--el-border-color-light);
-  border-radius: var(--ui-radius-large);
+  border: 1px solid var(--uiDivider);
+  border-radius: var(--uiPillRadius);
 
   :deep(.el-segmented__group) { gap: 2px; }
 
@@ -45,11 +45,10 @@ async function switchPanel(value: string | number | boolean) {
 
   :deep(.el-segmented__item),
   :deep(.el-segmented__item-selected) {
-    border-radius: var(--el-border-radius-base);
+    border-radius: var(--uiPillRadius);
   }
 
-  // 选中块是灰底，键盘焦点的描边仍用主色，否则看不清。
-  :deep(.el-segmented__item-selected.is-focus-visible::before) { outline-color: var(--el-color-primary); }
+  :deep(.el-segmented__item-selected.is-focus-visible::before) { outline-color: var(--uiFocus); }
 
   .panelOption {
     display: flex;

@@ -112,10 +112,17 @@ function showContact(type: "community" | "business") {
   flex-shrink: 0;
   margin: 0;
   padding: 0;
+  border-radius: var(--uiPillRadius);
+
+  &.el-button--primary:not(.is-disabled) {
+    background: var(--uiSelected);
+    color: var(--uiFocus);
+  }
+  &:focus-visible { outline: 2px solid var(--uiFocus); outline-offset: -2px; }
 
   &.addNodeButton {
     margin-right: 6px;
-    color: var(--el-bg-color);
+    color: var(--uiSurface);
     background: var(--el-text-color-primary);
     border-color: transparent;
 

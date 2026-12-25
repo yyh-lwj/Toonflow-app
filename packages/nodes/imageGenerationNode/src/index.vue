@@ -662,7 +662,7 @@ nodeTools.register({
   place-items: center;
   min-height: 144px;
   overflow: hidden;
-  border-radius: var(--el-border-radius-base);
+  border-radius: var(--ui-radius-large);
 
   .inpaintGuide {
     position: relative;

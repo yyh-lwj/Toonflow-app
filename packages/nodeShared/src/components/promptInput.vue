@@ -1,16 +1,21 @@
 <template>
   <div class="promptInputWrap nodrag nopan nowheel" :class="{ disabled }" :inert="disabled">
-    <el-button class="expandButton" :icon="IconMaximize" text circle title="展开编辑提示词" aria-label="展开编辑提示词" @mousedown.prevent @click.stop="expanded = true" />
+    <el-button class="expandButton" :icon="IconMaximize" text circle title="展开编辑提示词" aria-label="展开编辑提示词"
+      aria-haspopup="dialog" :aria-expanded="expanded" :disabled="disabled" @pointerdown.stop @mousedown.prevent @click.stop="moveEditor(true)" />
     <teleport :to="expandedTarget || 'body'" :disabled="!expanded || !expandedTarget">
       <!-- 不绑定动态 class：Vue 更新 className 会抹掉编辑器库自己加的 chat-area-wrap 等类。 -->
-      <div ref="senderElement" class="promptInput nodrag nopan nowheel" @beforeinput="openReferenceMenu" @keydown.capture="handleMentionKey" @click.capture="previewReference" />
+      <div ref="senderElement" class="promptInput nodrag nopan nowheel"
+        @compositionstart.capture="startComposition" @compositionend.capture="finishComposition" @focusout="rememberSelection"
+        @beforeinput="openReferenceMenu" @keydown.capture="handleMentionKey" @click.capture="previewReference" />
     </teleport>
   </div>
-  <el-dialog v-model="expanded" class="promptEditorDialog" width="80%" alignCenter appendToBody :closeOnClickModal="false" @opened="sender?.focus('mark')" @close="expanded = false" @closed="sender?.focus('mark')">
+  <el-dialog v-model="expanded" class="promptEditorDialog" width="80%" alignCenter appendToBody :closeOnClickModal="false"
+    :beforeClose="() => moveEditor(false)" :closeOnPressEscape="!mentionVisible && !previewUrl && !selectingReference"
+    @opened="restoreSelection(true)" @closed="restoreSelection(false)">
     <template #header="{ titleId, titleClass }">
       <div class="dialogHeader" @keydown="editorKeydown">
         <span :id="titleId" :class="titleClass">生成提示词</span>
-        <div class="headerTools">
+        <div class="headerTools" :inert="disabled">
           <button v-if="canReference" type="button" class="iconButton labeled" title="插入引用 (@)" aria-label="插入引用 (@)" :disabled="disabled" @click="openReferenceMenu()"><icon-at :size="15" />引用</button>
           <span v-if="canReference" class="toolDivider" />
           <div class="fontZoom" role="group" aria-label="字号">
@@ -24,7 +29,8 @@
         </div>
       </div>
     </template>
-    <div class="promptEditorPanel nodrag nopan nowheel" @keydown="editorKeydown">
+    <!-- 放大后编辑器脱离节点外壳，操作区也要跟随禁用状态，保留弹窗自身的关闭按钮。 -->
+    <div class="promptEditorPanel nodrag nopan nowheel" :inert="disabled" @keydown="editorKeydown">
       <!-- 节点的参考区、操作栏在全屏时移到这里，关闭后回到节点。 -->
       <div ref="headerTarget" class="expandedHeader" />
       <div class="editorArea">
@@ -159,6 +165,76 @@ const previewUrl = computed(() => {
 let sender: xSender | undefined;
 let resetTask: Promise<void> | undefined;
 
+// Teleport 移动的是同一棵编辑器 DOM。保存两个端点而非活的 Range，避免移除节点时选区被浏览器折叠。
+let bookmark: { anchor: Node; start: number; focus: Node; end: number } | undefined;
+let composing = false;
+let settlingComposition = false;
+let pendingExpansion: boolean | undefined;
+
+function rememberSelection() {
+  if (!sender) return;
+  const editor = sender.chatElement.richText;
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = sender.getSelection();
+  if (anchorNode && focusNode && editor.contains(anchorNode) && editor.contains(focusNode)) {
+    bookmark = { anchor: anchorNode, start: anchorOffset, focus: focusNode, end: focusOffset };
+  }
+}
+
+function moveEditor(visible: boolean) {
+  if (!sender || expanded.value === visible || (visible && props.disabled)) return;
+  rememberSelection();
+  if (composing || settlingComposition) {
+    // 点击放大或关闭时先让输入法提交最后一段，再移动编辑器，不从纯文本回写引用和重拍标签。
+    pendingExpansion = visible;
+    if (composing) sender.chatElement.richText.blur();
+    return;
+  }
+  expanded.value = visible;
+}
+
+function startComposition() {
+  composing = true;
+}
+
+async function finishComposition() {
+  const instance = sender;
+  composing = false;
+  if (!instance) return;
+  settlingComposition = true;
+  // 捕获阶段先记下组字结束，等输入控件处理完本次事件和排队的模型更新后再切换。
+  await nextTick();
+  if (sender !== instance) return;
+  await instance.nextTick();
+  if (sender !== instance) return;
+  settlingComposition = false;
+  if (composing || pendingExpansion === undefined) return;
+  syncModel();
+  const visible = pendingExpansion;
+  pendingExpansion = undefined;
+  moveEditor(visible);
+}
+
+async function restoreSelection(visible: boolean) {
+  await nextTick();
+  const instance = sender;
+  if (!instance || expanded.value !== visible || props.disabled) return;
+  const editor = instance.chatElement.richText;
+  const saved = bookmark;
+  bookmark = undefined;
+  // 引用重排可能已重建文字节点。失效时让编辑器恢复自己的光标，不把旧选区套到新内容上。
+  const valid = (node: Node, offset: number) => editor.contains(node)
+    && offset <= (node instanceof Text ? node.length : node.childNodes.length);
+  if (!editor.isConnected || !editor.getClientRects().length) return;
+  if (!saved || !valid(saved.anchor, saved.start) || !valid(saved.focus, saved.end)) return instance.focus("mark");
+  editor.focus({ preventScroll: true });
+  instance.getSelection().setBaseAndExtent(saved.anchor, saved.start, saved.focus, saved.end);
+  const range = document.createRange();
+  range.setStart(saved.focus, saved.end);
+  range.collapse(true);
+  const rect = range.getClientRects()[0];
+  if (rect) revealRect(instance, rect);
+}
+
 function closeMentionMenu() {
   mentionVisible.value = false;
 }
@@ -197,7 +273,7 @@ function updateMentionMenu() {
 async function chooseReference(select: () => Reference | undefined | Promise<Reference | undefined>) {
   const instance = sender;
   const cursor = mentionCursor;
-  if (!instance || !cursor || selectingReference.value) return;
+  if (!instance || !cursor || props.disabled || selectingReference.value) return;
   selectingReference.value = true;
   closeMentionMenu();
   try {
@@ -205,7 +281,7 @@ async function chooseReference(select: () => Reference | undefined | Promise<Ref
     await nextTick();
     await instance.nextTick();
     if (resetTask) await resetTask;
-    if (sender !== instance) return;
+    if (sender !== instance || props.disabled) return;
     const current = instance.chatEditor.NODES[cursor.gridIndex]?.children[cursor.childIndex];
     if (current?.type !== "Write" || current.text !== cursor.text) return;
     current.focus(cursor.offset);
@@ -474,6 +550,10 @@ watch(senderElement, (element, _previous, onCleanup) => {
     updateModel(instance.getModel());
     releaseNodeFocus(instance);
     sender = undefined;
+    bookmark = undefined;
+    pendingExpansion = undefined;
+    composing = false;
+    settlingComposition = false;
     closeMentionMenu();
     editor.removeEventListener("copy", copyText);
     editor.removeEventListener("cut", copyText);
@@ -524,8 +604,9 @@ async function openReferenceMenu(event?: InputEvent) {
 }
 
 function handleMentionKey(event: KeyboardEvent) {
+  if (composing || event.isComposing || event.keyCode === 229) return;
   if (mentionVisible.value && mentionMenu.value?.handleKeydown(event)) return;
-  if (!sender || event.isComposing || !["ArrowUp", "ArrowDown", "Enter", "Escape"].includes(event.key)) return;
+  if (!sender || !["ArrowUp", "ArrowDown", "Enter", "Escape"].includes(event.key)) return;
   const dialog = sender.chatElement.dialogRoot.querySelector<HTMLElement>(".chat-mention-dialog-wrap");
   if (!dialog?.getClientRects().length) return;
   event.preventDefault();
@@ -559,7 +640,19 @@ function zoomByWheel(event: WheelEvent) {
 }
 
 function editorKeydown(event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229) return;
+  // 引用菜单先在编辑区捕获阶段处理。组字、子浮层和查找框依次拥有 Esc，不让同一按键再关闭画布上的节点。
+  if (previewUrl.value) return;
+  if (event.key !== "Tab") event.stopPropagation();
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || composing) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    // 按住 Esc 关闭子浮层后，重复按键不能再关掉查找框或编辑窗。
+    if (event.repeat || selectingReference.value) return;
+    if (mentionVisible.value) void dismissMentionMenu();
+    else if (findVisible.value) closeFind();
+    else moveEditor(false);
+    return;
+  }
   const mod = isMac ? event.metaKey : event.ctrlKey;
   const optionKey = isMac ? event.metaKey && event.altKey : event.altKey && !event.ctrlKey;
   const options = { KeyC: matchCase, KeyW: wholeWord, KeyR: useRegex } as Record<string, typeof matchCase | undefined>;
@@ -567,15 +660,12 @@ function editorKeydown(event: KeyboardEvent) {
   if (mod && !event.shiftKey && (isMac ? event.altKey && event.code === "KeyF" : !event.altKey && event.code === "KeyH")) action = () => openFind(true);
   else if (mod && !event.altKey && !event.shiftKey && event.code === "KeyF") action = () => openFind(false);
   else if (event.code === "F3" && !mod && !event.altKey) action = () => findVisible.value ? moveMatch(event.shiftKey ? -1 : 1) : openFind(false);
-  else if (event.code === "Escape" && findVisible.value) action = closeFind;
   else if (mod && !event.altKey && ["Equal", "NumpadAdd"].includes(event.code)) action = () => setFontSize(fontSize.value + 1);
   else if (mod && !event.altKey && !event.shiftKey && ["Minus", "NumpadSubtract"].includes(event.code)) action = () => setFontSize(fontSize.value - 1);
   else if (mod && !event.altKey && !event.shiftKey && ["Digit0", "Numpad0"].includes(event.code)) action = () => setFontSize(defaultFontSize);
   else if (findVisible.value && optionKey && !event.shiftKey && options[event.code]) action = () => { options[event.code]!.value = !options[event.code]!.value; };
   if (!action) return;
-  // 拦在弹窗内，不让 Esc 关闭弹窗，也不触发画布的同名快捷键。
   event.preventDefault();
-  event.stopPropagation();
   action();
 }
 
@@ -694,13 +784,17 @@ function revealMatch() {
   const instance = sender;
   const match = matches.value[currentMatch.value];
   const range = instance && match ? getMatchRange(instance, match) : undefined;
-  if (!instance || !range) return;
+  if (instance && range) revealRect(instance, range.getBoundingClientRect());
+}
+
+function revealRect(instance: xSender, rect: DOMRect) {
   const box = instance.chatElement.rollBox;
-  const rect = range.getBoundingClientRect();
   const view = box.getBoundingClientRect();
-  // 查找框盖住的顶部区域也算不可见。
-  const top = Math.max(view.top, findWidget.value?.getBoundingClientRect().bottom ?? view.top);
-  if (rect.top < top || rect.bottom > view.bottom) box.scrollTop += rect.top - view.top - view.height / 3;
+  // 光标与查找结果都要避开查找框，回到节点后按画布缩放换算滚动距离。
+  const top = expanded.value && findVisible.value ? Math.max(view.top, findWidget.value?.getBoundingClientRect().bottom ?? view.top) : view.top;
+  if (view.height && (rect.top < top || rect.bottom > view.bottom)) {
+    box.scrollTop += (rect.top - top - (view.bottom - top) / 3) * box.offsetHeight / view.height;
+  }
 }
 
 function moveMatch(step: number) {
@@ -714,7 +808,7 @@ function moveMatch(step: number) {
 
 function replaceMatches(list: SearchMatch[]) {
   const instance = sender;
-  if (!instance || !list.length || instance.chatEditor.isComposition) return;
+  if (!instance || props.disabled || !list.length || instance.chatEditor.isComposition) return;
   const value = instance.getModel();
   const pattern = getSearchPattern();
   // 先按原文算出全部替换内容，再从后往前写回，前面匹配的偏移不受影响；整次替换只重建一次，可一步撤销。
@@ -745,22 +839,32 @@ watch([searchText, matchCase, wholeWord, useRegex, findVisible], () => {
   position: relative;
   margin: 12px 0 16px;
 
+  // 始终覆盖在文本区右上角，给滚动条和文字分别留出空间，不挤占参考区和底栏。
+  --expandSize: 32px;
+  @media (any-pointer: coarse) { --expandSize: 44px; }
+
   .expandButton {
     position: absolute;
     top: 2px;
-    right: 10px;
+    right: 12px;
     z-index: 11;
-    width: 24px;
-    height: 24px;
-    padding: 4px;
-    color: var(--el-text-color-secondary);
+    width: var(--expandSize);
+    height: var(--expandSize);
+    padding: 0;
+    font-size: 17px;
+    color: var(--el-text-color-primary);
+    background: var(--uiHover);
+    touch-action: manipulation;
+
+    &:hover, &:focus-visible { background: var(--uiSelected); }
+    &:focus-visible { outline: 2px solid var(--uiFocus); outline-offset: 1px; }
   }
 
   &.disabled { opacity: 0.6; }
 
   .promptInput {
     :deep(.chat-rich-text > [contenteditable]),
-    :deep(.chat-placeholder-wrap) { padding-right: 34px; }
+    :deep(.chat-placeholder-wrap) { padding-right: calc(var(--expandSize) + 18px); }
   }
 }
 
@@ -787,13 +891,13 @@ watch([searchText, matchCase, wholeWord, useRegex, findVisible], () => {
   cursor: pointer;
 
   &:hover:not(:disabled) { background: var(--el-fill-color); color: var(--el-text-color-primary); }
-  &:focus-visible { outline: 1px solid var(--el-color-primary); outline-offset: -1px; }
+  &:focus-visible { outline: 2px solid var(--uiFocus); outline-offset: -2px; }
   &:disabled { opacity: 0.4; cursor: default; }
 
   &.active {
-    border-color: var(--el-color-primary-light-5);
-    background: var(--el-color-primary-light-9);
-    color: var(--el-color-primary);
+    border-color: var(--uiFocus);
+    background: var(--uiSelected);
+    color: var(--el-text-color-primary);
   }
 
   &.labeled {
@@ -853,8 +957,13 @@ watch([searchText, matchCase, wholeWord, useRegex, findVisible], () => {
   height: 100%;
 
   // 节点没有移入内容时不占位。
-  .expandedHeader:not(:empty) { margin-bottom: 12px; }
-  .expandedFooter:not(:empty) { margin-top: 12px; }
+  .expandedHeader:not(:empty) {
+    max-height: 35%;
+    margin-bottom: 12px;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .expandedFooter:not(:empty) { flex-shrink: 0; margin-top: 12px; }
 
   .editorArea {
     position: relative;
@@ -877,9 +986,9 @@ watch([searchText, matchCase, wholeWord, useRegex, findVisible], () => {
     padding: 6px 8px 6px 3px;
     border: 1px solid var(--el-border-color-light);
     border-top: 0;
-    border-radius: 0 0 8px 8px;
-    background: var(--el-bg-color-overlay);
-    box-shadow: 0 6px 16px rgb(0 0 0 / 14%);
+    border-radius: 0 0 var(--ui-radius) var(--ui-radius);
+    background: var(--uiSurface);
+    box-shadow: var(--uiPanelShadow);
     font-size: 13px;
 
     .replaceToggle {
@@ -906,11 +1015,11 @@ watch([searchText, matchCase, wholeWord, useRegex, findVisible], () => {
       gap: 1px;
       height: 28px;
       padding: 0 2px 0 8px;
-      border: 1px solid var(--el-border-color);
-      border-radius: 5px;
-      background: var(--el-fill-color-blank);
+      border: 1px solid var(--uiControlBorder);
+      border-radius: var(--ui-radius-small);
+      background: var(--uiSurface);
 
-      &:focus-within { border-color: var(--el-color-primary); }
+      &:focus-within { border-color: var(--uiFocus); }
       &.invalid { border-color: var(--el-color-danger); }
 
       input {
@@ -968,13 +1077,18 @@ watch([searchText, matchCase, wholeWord, useRegex, findVisible], () => {
     flex: 1;
     min-height: 0;
     overflow: hidden;
-    border: 1px solid var(--el-border-color-lighter);
-    border-radius: 8px;
-    background: var(--el-fill-color-blank);
+    border: 1px solid var(--uiControlBorder);
+    border-radius: var(--ui-radius-large);
+    background: var(--uiSurface);
+
+    &:focus-within { border-color: var(--uiFocus); }
 
     .promptInput {
       --chat-rect-padding: 20px;
       height: 100%;
+      min-height: 0;
+      :deep(.chat-rich-text) { overscroll-behavior: contain; }
+      :deep(.chat-rich-text > [contenteditable]) { overflow-wrap: anywhere; }
     }
 
     &.findOpen .promptInput {
@@ -1003,11 +1117,11 @@ watch([searchText, matchCase, wholeWord, useRegex, findVisible], () => {
   --chat-text: var(--el-text-color-primary);
   --chat-text-secondary: var(--el-text-color-regular);
   --chat-text-placeholder: var(--el-text-color-placeholder);
-  --chat-box: var(--el-bg-color-overlay);
-  --chat-card: var(--el-fill-color-light);
-  --chat-highlight: var(--el-color-primary-light-3);
-  --chat-highlight-card: var(--el-fill-color);
-  --chat-box-shadow: var(--el-box-shadow-light);
+  --chat-box: var(--uiSurface);
+  --chat-card: var(--uiHover);
+  --chat-highlight: var(--uiFocus);
+  --chat-highlight-card: var(--uiSelected);
+  --chat-box-shadow: var(--uiPanelShadow);
   --chat-rect-padding: 0px;
 }
 
@@ -1044,9 +1158,9 @@ watch([searchText, matchCase, wholeWord, useRegex, findVisible], () => {
     gap: 0.33em;
     margin: 0 3px;
     padding: 0.17em 0.5em 0.17em 0.17em;
-    border: 1px solid var(--el-border-color-lighter);
-    border-radius: var(--el-border-radius-base);
-    background: var(--el-fill-color-light);
+    border: 1px solid var(--uiDivider);
+    border-radius: var(--uiPillRadius);
+    background: var(--uiHover);
     color: var(--el-text-color-primary);
     font-size: 0.857em;
     line-height: 1.5;

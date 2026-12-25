@@ -59,6 +59,15 @@
       </div>
     </el-card>
 
+    <el-dialog v-model="showDiagnostics" title="复制完整诊断日志" width="min(640px, 90vw)" appendToBody @closed="diagnosticsText = ''">
+      <p>预填链接过长，已改用摘要。请核对下方脱敏日志，按需复制到问题描述中。</p>
+      <el-input type="textarea" readonly :rows="10" :modelValue="diagnosticsText" aria-label="完整诊断日志" />
+      <template #footer>
+        <el-button @click="showDiagnostics = false">关闭</el-button>
+        <el-button type="primary" @click="copyDiagnostics">复制完整日志</el-button>
+      </template>
+    </el-dialog>
+
     <el-card v-if="!publicWeb" class="infoCard repositoryCard" shadow="never">
       <a class="repositoryLink" :href="repositoryUrl" target="_blank" rel="noopener noreferrer" aria-label="GitHub 仓库：HBAI-Ltd/Toonflow-app">
         <icon-brand-github class="repositoryIcon" :size="22" aria-hidden="true" />
@@ -221,6 +230,9 @@ import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, ref } from 
 import { publicWeb } from "@/stores/multiTenant";
 import axios from "axios";
 import { ElMessage } from "element-plus";
+import { writeClipboardText } from "@/lib/clipboard";
+import { performanceSummary, type WindowEvent } from "@/lib/performanceDiagnostics";
+import { createDiagnosticsDraft } from "@/lib/diagnosticsDraft";
 import { actualPlatform, isMobile, isLocalDesktop, isRemoteConnection } from "@/lib/platform";
 import { QRCode } from "tdesign-vue-next";
 import {
@@ -263,18 +275,32 @@ const currentVersion = computed(() => actualPlatform.isDesktop && actualPlatform
 const isPatchUpdate = computed(() => !!snapshot.value?.updateAvailable && snapshot.value.latestVersion === snapshot.value.version);
 const sourceSaving = ref(false);
 const exportingDiagnostics = ref(false);
+const diagnosticsText = ref("");
+const showDiagnostics = ref(false);
+
+async function copyDiagnostics() {
+  try {
+    await writeClipboardText(diagnosticsText.value);
+    ElMessage.success("已复制完整诊断日志");
+  } catch {
+    ElMessage.error("复制失败，请在文本框中手动选择并复制");
+  }
+}
+
 // ACT: 提交诊断日志（不含 API Key）到 GitHub Issue，供维护者排查问题。
 async function exportDiagnostics() {
   exportingDiagnostics.value = true;
   try {
     // 桌面端 POST 需要通过 desktopRequest 的来源和请求头校验，缺少标记会返回 403。
-    const { data } = await axios.post<{ data: { fileName: string; content: string } }>("/api/desktop/diagnostics", {}, {
+    const { data } = await axios.post<{ data: { fileName: string; content: string; windowEvents?: WindowEvent[] } }>("/api/desktop/diagnostics", {}, {
       timeout: 15000, headers: { "x-toonflow-desktop": "1" },
     });
-    // ACT: 不落本地文件，直接打开 GitHub 新建 Issue 页并预填日志，用户点提交后维护者即可查看。
-    const title = encodeURIComponent(`诊断日志 ${new Date().toLocaleString("zh-CN")}`);
-    const body = encodeURIComponent("```\n" + data.data.content.slice(0, 6000) + "\n```\n\n问题描述（可补充）：");
-    window.open(`${repositoryUrl}/issues/new?title=${title}&body=${body}`, "_blank", "noopener,noreferrer");
+    // 只预填草稿，不提交。长链接降级时仍由用户决定是否复制和分享全文。
+    const title = "诊断日志 " + new Date().toLocaleString("zh-CN");
+    const draft = createDiagnosticsDraft(data.data.content, performanceSummary(data.data.windowEvents), repositoryUrl, title);
+    diagnosticsText.value = draft.copy;
+    showDiagnostics.value = !!draft.copy;
+    window.open(draft.url, "_blank", "noopener,noreferrer");
   } catch (error) {
     ElMessage.error(getUpdateError(error));
   } finally {

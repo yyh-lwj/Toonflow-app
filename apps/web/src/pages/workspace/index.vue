@@ -374,10 +374,11 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
   :deep(.panelSwitcher),
   .cornerSearch,
   .toolMenu {
-    background: color-mix(in srgb, var(--el-bg-color-overlay) 70%, transparent);
-    backdrop-filter: blur(6px);
-    border-color: var(--el-border-color-light);
-    box-shadow: var(--el-box-shadow-light);
+    // 画布平移也会反复采样工具条后面的内容，静止和交互期间都用实色。
+    background: var(--uiSurface);
+    border-color: var(--uiDivider);
+    border-radius: var(--uiPillRadius);
+    box-shadow: var(--uiToolbarShadow);
   }
 
   .canvasPanel {
@@ -490,11 +491,10 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
         flex-shrink: 0;
         margin: 0;
         padding: 0;
-        border: 1px solid color-mix(in srgb, #6edfdc 30%, var(--el-border-color-light));
+        border: 1px solid var(--uiDivider);
         border-radius: 50%;
-        background: linear-gradient(145deg, color-mix(in srgb, #96f9f0 15%, var(--el-bg-color-overlay)), var(--el-bg-color-overlay) 65%,
-          color-mix(in srgb, #8588ff 18%, var(--el-bg-color-overlay)));
-        box-shadow: inset 0 1px 0 #ffffff52;
+        background: var(--uiSurface);
+        box-shadow: var(--uiToolbarShadow);
         color: #f4fffe;
         overflow: hidden;
         isolation: isolate;
@@ -540,7 +540,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
 
         &:hover {
           transform: translateY(-1px);
-          border-color: #87f2eb99;
+          border-color: var(--uiFocus);
           box-shadow: inset 0 1px 0 #ffffff70;
         }
 
@@ -549,7 +549,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
         }
 
         &:focus-visible {
-          outline: 2px solid var(--el-color-primary);
+          outline: 2px solid var(--uiFocus);
           outline-offset: 3px;
         }
 

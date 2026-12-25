@@ -477,9 +477,35 @@ async function start() {
       const window = mainWindow.ptr;
       let alignmentTimer: ReturnType<typeof setTimeout> | undefined;
       if (customWindowsFrame) {
+        // 只读快照挂在现有本地应用上，不新建定时器。跨进程对齐用毫秒时间轴，不记录窗口坐标和显示器信息。
+        const windowNames = { check: "复核", adjust: "调整", refresh: "刷框", move: "移动", resize: "缩放" };
+        type WindowKind = keyof typeof windowNames;
+        const counts = new Map<WindowKind, { calls: number; max: number }>();
+        const recent: [WindowKind, number, number][] = [];
+        let cursor = 0;
+        function timed<T>(name: WindowKind, operation: () => T) {
+          const start = performance.now();
+          try { return operation(); }
+          finally {
+            const duration = performance.now() - start;
+            const stat = counts.get(name) ?? { calls: 0, max: 0 };
+            stat.calls++;
+            stat.max = Math.max(stat.max, duration);
+            counts.set(name, stat);
+            recent[cursor++ % 120] = [name, Math.round(performance.timeOrigin + start), Math.round(duration)];
+          }
+        }
+        app.locals.windowDiagnostics = () => ({
+          summary: "窗口(次数/最大ms) " + (Object.keys(windowNames) as WindowKind[]).map(name => {
+            const stat = counts.get(name);
+            return windowNames[name] + (stat?.calls ?? 0) + "/" + Math.round(stat?.max ?? 0);
+          }).join(" "),
+          events: recent.slice(),
+        });
+
         // SWP_FRAMECHANGED 让 SDK 重新计算自绘标题栏的客户区，保留位置、大小、层级和焦点。
         function refreshFrame() {
-          const refreshed = native.SetWindowPos(window, null, 0, 0, 0, 0, 0x37);
+          const refreshed = timed("refresh", () => native.SetWindowPos(window, null, 0, 0, 0, 0, 0x37));
           if (!refreshed) console.warn("刷新窗口边框失败");
           return refreshed;
         }
@@ -505,6 +531,10 @@ async function start() {
         monitorInfo[0] = monitorInfo.byteLength;
         const currentBounds = () => `${windowInfo.subarray(1, 9)}/${monitorInfo.subarray(5, 9)}`;
         function alignMaximizedWindow(settled = true) {
+          // 复核包含状态判断和可能的调整、刷框，分项耗时不可累加。
+          timed("check", () => checkWindowBounds(settled));
+        }
+        function checkWindowBounds(settled: boolean) {
           if (isClosing || !mainWindow.isMaximized() || mainWindow.isMinimized() || !mainWindow.isVisible() || mainWindow.isFullScreen()) {
             refreshedBounds = "";
             return;
@@ -547,7 +577,7 @@ async function start() {
             if (adjustFrame) {
               const width = workRight - workLeft + borderX + (right - clientRight);
               const height = workBottom - workTop + 2 * borderY;
-              if (!native.SetWindowPos(window, null, workLeft - borderX, frameTop, width, height, 0x14)) {
+              if (!timed("adjust", () => native.SetWindowPos(window, null, workLeft - borderX, frameTop, width, height, 0x14))) {
                 console.warn("恢复最大化窗口边界失败");
                 return;
               }
@@ -576,8 +606,8 @@ async function start() {
           alignMaximizedWindow(false);
           queueAlignment();
         };
-        mainWindow.on("move", queueAlignment);
-        mainWindow.on("resize", queueAlignment);
+        mainWindow.on("move", () => timed("move", queueAlignment));
+        mainWindow.on("resize", () => timed("resize", queueAlignment));
         mainWindow.on("focus", scheduleWindowAlignment);
         alignMaximizedWindow();
       }

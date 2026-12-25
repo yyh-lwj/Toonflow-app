@@ -1,3 +1,4 @@
+import { startTiming } from "@/lib/performanceDiagnostics";
 import axios from "axios";
 import { watch } from "vue";
 import router from "@/router";
@@ -106,6 +107,8 @@ export function registerAnonymousData() {
     accountTime();
     controller?.abort();
     controller = new AbortController();
+    // 仅计原有开关允许的本地遍历耗时，不改变上报数据。
+    const finish = startTiming("survey");
     const canvas = readCanvas?.();
     const types: Record<string, number> = {};
     for (const node of canvas?.nodes ?? []) {
@@ -113,6 +116,7 @@ export function registerAnonymousData() {
       const key = nodeTypes.includes(type) ? type : "other";
       types[key] = (types[key] ?? 0) + 1;
     }
+    finish?.();
     const ua = navigator.userAgent;
     const browser =
       ua.match(/Edg(?:A|iOS)?\/\d+/)?.[0] ?? ua.match(/(?:Firefox|FxiOS|Chrome|CriOS)\/\d+/)?.[0] ?? ua.match(/Version\/\d+/)?.[0] ?? "other";

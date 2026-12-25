@@ -241,12 +241,13 @@ defineExpose({ openPanel });
       }
 
       &[aria-pressed="true"] {
-        background: var(--el-color-primary-light-9);
-        color: var(--el-color-primary);
+        background: var(--uiSelected);
+        color: var(--el-text-color-primary);
+        .panelIcon { color: var(--uiFocus); }
       }
 
       &:focus-visible {
-        outline: 2px solid var(--el-color-primary);
+        outline: 2px solid var(--uiFocus);
       }
     }
   }

@@ -515,6 +515,13 @@ async function deleteSelection(selection = selectedNodes.value) {
 
 .nodeMenu {
   min-width: 180px;
+  border-radius: var(--uiPanelRadius);
+  background: var(--uiSurface);
+
+  :deep(.el-dropdown-menu__item) {
+    border-radius: var(--ui-radius);
+    &:focus-visible { outline: 2px solid var(--uiFocus); outline-offset: -2px; }
+  }
 
   :deep(.el-divider--horizontal) {
     margin: 4px 0;

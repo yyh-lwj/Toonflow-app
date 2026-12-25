@@ -56,6 +56,7 @@ const fallbackReads = new Map<string, string>();
 </script>
 
 <script setup lang="ts">
+import { startTiming } from "@/lib/performanceDiagnostics";
 import { computed, h, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from "vue";
 import axios from "axios";
 import { translate } from "@toonflow/i18n/vue";
@@ -231,11 +232,15 @@ function loadAutomations() {
   const directory = project.value?.directory;
   if (!directory || publicWeb.value) return Promise.resolve();
   const version = automationVersion;
+  const finish = startTiming("automations");
   const pending = http<AgentAutomation[]>({ method: "GET", url: "/api/agent/automations/list", params: { directory } }).then(tasks => {
     if (version !== automationVersion || directory !== projectDirectory) return;
     applyAutomationList(tasks);
     return refreshBackgroundResults(directory, tasks);
-  }).finally(() => { if (automationRead === pending) automationRead = undefined; });
+  }).finally(() => {
+    finish?.();
+    if (automationRead === pending) automationRead = undefined;
+  });
   automationRead = pending;
   return pending;
 }

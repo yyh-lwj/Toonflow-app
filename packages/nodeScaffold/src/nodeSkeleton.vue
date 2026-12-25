@@ -950,7 +950,13 @@ watch(
     }
 
     .mediaToolbar {
+      background: var(--uiSurface);
+      border-color: var(--uiDivider);
+      border-radius: var(--uiPanelRadius);
+      box-shadow: var(--uiToolbarShadow);
+
       &:deep(.el-button) {
+        border-radius: var(--uiPillRadius);
         width: auto;
         min-width: 32px;
         height: 32px;
@@ -988,7 +994,7 @@ watch(
       min-width: 0;
       width: 100%;
       padding: 0 4px;
-      border: 1px solid var(--el-color-primary);
+      border: 1px solid var(--uiFocus);
       border-radius: var(--el-border-radius-small);
       outline: none;
       background: var(--el-bg-color);
@@ -996,6 +1002,8 @@ watch(
       font: inherit;
       line-height: inherit;
     }
+
+    .titleDetail { color: var(--el-text-color-secondary); }
 
     .titleDetail,
     .nodeActions {
@@ -1047,7 +1055,7 @@ watch(
       width: 4px;
       height: 4px;
       padding: 0;
-      border: 1px solid var(--el-border-color);
+      border: 1px solid var(--uiControlBorder);
       border-radius: 1px;
       background: var(--el-bg-color);
       opacity: 0;
@@ -1064,15 +1072,23 @@ watch(
     }
 
     /* 加载遮罩按卡片定位才会被圆角裁剪；v-loading 加的定位类在卡片 class 重新渲染（如取消选中）时会丢。 */
-    .contentCard { position: relative; }
+    .contentCard {
+      position: relative;
+      background: var(--uiSurface);
+      border-color: var(--uiDivider);
+      border-radius: var(--ui-radius-large);
+    }
 
+    /* 选中与连线目标共用状态，始终保留原边框宽度和测量盒。 */
     .contentCard.selected {
-      border-color: color-mix(in srgb, var(--el-color-primary) 50%, var(--el-border-color-light));
+      border-color: var(--uiFocus);
     }
 
     .contentCard > :deep(.el-loading-mask) {
       pointer-events: none;
+      background: color-mix(in srgb, var(--uiSurface) 90%, transparent);
     }
+    .contentCard :deep(.el-loading-text) { color: var(--el-text-color-primary); }
 
     .processingCard {
       .processingContent { display: contents; }
@@ -1090,7 +1106,7 @@ watch(
       font-size: 12px;
 
       .loadingIcon {
-        color: var(--el-color-primary);
+        color: var(--uiFocus);
         animation: nodeLoading 1s linear infinite;
         @media (prefers-reduced-motion: reduce) {
           animation: none;
@@ -1141,7 +1157,7 @@ watch(
       &.linking,
       &.connecting,
       &[data-connection-status="valid"] {
-        color: var(--el-color-primary);
+        color: var(--uiFocus);
       }
 
       &[data-connection-status="invalid"] {

@@ -125,6 +125,9 @@ const inView = useNodeInViewport();
 const inDocument = computed(() => !!documentContext?.targets.has(node.id));
 const originalLoaded = ref(false);
 const thumbnailVisible = computed(() => !(originalLoaded.value && (!!mode.value || inDocument.value || !thumbnailActive.value || coarse.value || !thumbnailImage.value)));
+// 只借用当前可见的已加载图像，不因拖拽申请原图额度，也不触发尺寸回写。
+const registerDragImage = inject<((id: string, read: () => HTMLImageElement | undefined) => () => void) | undefined>("registerCanvasDragImage", undefined);
+if (registerDragImage) onBeforeUnmount(registerDragImage(node.id, () => mode.value ? undefined : thumbnailVisible.value ? thumbnailImage.value : sourceImage.value));
 // 原图加载前先按缩略图的比例占位。
 const displayRatio = computed(() => imageRatio.value || (thumbnailImage.value ? thumbnailImage.value.naturalWidth / thumbnailImage.value.naturalHeight : 0) || 1);
 watch(previewSrc, () => {
@@ -518,8 +521,9 @@ defineExpose({ mode, busy, start, cancel, createInpaint, previewSrc, preparingPr
     display: grid;
     place-items: center;
     padding: 16px;
-    background: var(--el-fill-color-darker);
-    color: var(--el-text-color-secondary);
+    border-radius: var(--ui-radius-large);
+    background: var(--uiHover);
+    color: var(--el-text-color-regular);
     font-size: 12px;
     text-align: center;
     overflow: auto;
@@ -552,9 +556,9 @@ defineExpose({ mode, busy, start, cancel, createInpaint, previewSrc, preparingPr
     }
   }
 
-  img { display: block; width: 100%; max-height: 240px; object-fit: contain; border-radius: var(--el-border-radius-base); }
+  img { display: block; width: 100%; max-height: 240px; object-fit: contain; border-radius: var(--ui-radius-large); }
   img.thumbnailSource { display: none; }
-  .thumbnail { width: 100%; max-height: 240px; aspect-ratio: var(--imageRatio); border-radius: var(--el-border-radius-base); background: center / contain no-repeat; }
+  .thumbnail { width: 100%; max-height: 240px; aspect-ratio: var(--imageRatio); border-radius: var(--ui-radius-large); background: center / contain no-repeat; }
   .paintCanvas { position: absolute; max-width: 100%; max-height: 100%; height: 100%; touch-action: none; cursor: crosshair; }
   .paintCanvas.inpaint { opacity: 0.55; }
   .textInput { position: absolute; z-index: 1; box-sizing: border-box; padding: 0; border: 1px dashed currentColor; outline: none; resize: none; overflow: hidden; background: rgb(255 255 255 / 85%); font-family: sans-serif; line-height: 1.25; }
@@ -565,10 +569,10 @@ defineExpose({ mode, busy, start, cancel, createInpaint, previewSrc, preparingPr
   gap: 4px;
   padding: 6px;
   border: 1px solid var(--el-border-color-light);
-  border-radius: var(--el-border-radius-base);
-  background: var(--el-bg-color-overlay);
+  border-radius: var(--uiPanelRadius);
+  background: var(--uiSurface);
   color: var(--el-text-color-primary);
-  box-shadow: var(--el-box-shadow-light);
+  box-shadow: var(--uiToolbarShadow);
   white-space: nowrap;
 
   .el-button { margin: 0; padding: 0 8px; min-width: 32px; }

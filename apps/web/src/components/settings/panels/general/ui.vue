@@ -203,7 +203,7 @@ async function resetAppearance() {
       });
     } catch { return; }
   }
-  updateUiSettings({ ...defaultUiSettings, language: uiSettings.value.language, startupAnimation: uiSettings.value.startupAnimation });
+  updateUiSettings({ ...defaultUiSettings, primaryColor: undefined, language: uiSettings.value.language, startupAnimation: uiSettings.value.startupAnimation });
 }
 
 function changeColor(value: string | null) {
@@ -301,11 +301,16 @@ function changeTheme(value: string) {
         margin: 0;
         padding: 14px 10px;
         align-items: flex-start;
-        background: var(--el-fill-color-extra-light);
+        border-color: var(--uiControlBorder);
+        border-radius: var(--ui-radius-large);
+        background: var(--uiSurface);
 
         &.is-checked {
-          background: var(--el-color-primary-light-9);
+          border-color: var(--uiFocus);
+          background: var(--uiSelected);
+          .el-radio__label, small { color: var(--el-text-color-primary); }
         }
+        &:focus-within { outline: 2px solid var(--uiFocus); outline-offset: 2px; }
         .el-radio__input {
           margin-top: 4px;
         }
@@ -344,11 +349,11 @@ function changeTheme(value: string) {
         height: 30px;
         margin: 0;
         border: 0;
-        color: #fff;
+        color: var(--uiOnAccent);
         background: var(--swatchColor);
 
         &[aria-pressed="true"] {
-          outline: 2px solid var(--swatchColor);
+          outline: 2px solid var(--uiFocus);
           outline-offset: 3px;
         }
         &:focus-visible {

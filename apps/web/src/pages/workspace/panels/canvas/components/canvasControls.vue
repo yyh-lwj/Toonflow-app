@@ -7,7 +7,7 @@
     :class="{ besideControls: canvasLayout.centerControls }"
     :pannable="true"
     :zoomable="true"
-    nodeColor="var(--el-fill-color-dark)"
+    nodeColor="var(--el-text-color-secondary)"
     maskColor="var(--el-mask-color-extra-light)"
     @click="({ position }) => setCenter(position.x, position.y, { zoom: viewport.zoom, duration: 250 })" />
   <panel class="canvasControlsPanel" :position="canvasLayout.centerControls ? 'bottom-center' : 'bottom-left'">
@@ -295,6 +295,13 @@ async function undoArrange() {
     padding: 0;
     font-size: 12px;
     font-variant-numeric: tabular-nums;
+    border-radius: var(--uiPillRadius);
+
+    &[aria-pressed="true"]:not(.is-disabled) {
+      background: var(--uiSelected);
+      color: var(--uiFocus);
+    }
+    &:focus-visible { outline: 2px solid var(--uiFocus); outline-offset: -2px; }
 
     @media (any-pointer: coarse) {
       width: 36px;

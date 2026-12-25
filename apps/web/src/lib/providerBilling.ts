@@ -1,3 +1,4 @@
+import { startTiming } from "@/lib/performanceDiagnostics";
 import { translate } from "@toonflow/i18n/vue";
 import axios from "axios";
 import { onScopeDispose, ref, watch } from "vue";
@@ -135,6 +136,7 @@ export function useProviderBalances() {
     refreshRequested = false;
     const controller = new AbortController();
     request = controller;
+    const finish = startTiming("balance");
     try {
       const { data } = await axios.get<{ code: number; data: BalanceProvider[] }>("/api/providers/media/list", { signal: controller.signal });
       if (controller.signal.aborted) return;
@@ -156,6 +158,7 @@ export function useProviderBalances() {
         retryConnection();
       }
     } finally {
+      finish?.();
       if (request === controller) {
         request = undefined;
         if (refreshRequested && !controller.signal.aborted) scheduleRefresh();

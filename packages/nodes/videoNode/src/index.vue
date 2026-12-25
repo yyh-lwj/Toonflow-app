@@ -247,7 +247,7 @@ function showError(error: unknown, fallback: string) {
   place-items: center;
   min-height: 144px;
   overflow: hidden;
-  border-radius: var(--el-border-radius-base);
+  border-radius: var(--ui-radius-large);
 
   .exportLoading {
     display: flex;
@@ -268,7 +268,7 @@ function showError(error: unknown, fallback: string) {
     align-items: center;
     gap: 4px;
 
-    .el-button { margin: 0; }
+    .el-button { margin: 0; border-radius: var(--uiPillRadius); }
   }
 }
 </style>

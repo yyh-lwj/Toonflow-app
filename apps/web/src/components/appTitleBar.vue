@@ -287,14 +287,14 @@ function handleMenuCommand(command: "rename" | "reveal" | "toggleMaximize") {
     height: 28px;
     padding-right: 4px;
     color: var(--el-text-color-regular);
-    border-radius: var(--el-border-radius-base);
+    border-radius: var(--uiPillRadius);
     -webkit-app-region: no-drag;
 
     &:hover { background: var(--el-fill-color-light); }
 
     &.active {
       color: var(--el-text-color-primary);
-      background: var(--el-fill-color);
+      background: var(--uiSelected);
     }
 
     // 放不下的标签移出排版，但保留在页面里：窗口变宽时要量它的宽度，才知道能不能放回来。
@@ -334,8 +334,8 @@ function handleMenuCommand(command: "rename" | "reveal" | "toggleMaximize") {
         flex: none;
         padding-inline: 4px;
         border-radius: var(--el-border-radius-small);
-        color: var(--el-color-primary);
-        background: var(--el-color-primary-light-9);
+        color: var(--el-text-color-primary);
+        background: var(--uiSelected);
         font-size: 11px;
         line-height: 18px;
       }
@@ -429,7 +429,7 @@ function handleMenuCommand(command: "rename" | "reveal" | "toggleMaximize") {
   font-size: 13px;
   background: transparent;
   border: none;
-  border-radius: var(--el-border-radius-base);
+  border-radius: var(--uiPillRadius);
   cursor: pointer;
 
   &:hover {

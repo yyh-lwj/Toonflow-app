@@ -15,3 +15,4 @@ export * from "./nodeModel";
 export * from "./nodeFfmpeg";
 export * from "./nodeAsr";
 export * from "./nodeServer";
+export { startNodeTiming } from "./nodePerformance";

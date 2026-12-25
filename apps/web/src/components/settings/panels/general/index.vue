@@ -76,6 +76,18 @@
           @blur="collabNameDraft = undefined" />
       </div>
     </section>
+    <section v-if="!draft" class="settingSection" aria-labelledby="videoDurationTitle">
+      <div class="settingHeader">
+        <div class="settingInfo">
+          <h3 id="videoDurationTitle">视频时长选择方式</h3>
+        </div>
+        <el-radio-group :modelValue="generalSettings.videoDurationControl" textColor="var(--uiOnAccent)" aria-labelledby="videoDurationTitle"
+          @change="value => updateGeneralSettings({ videoDurationControl: value === 'select' ? 'select' : 'slider' })">
+          <el-radio-button value="slider">滑动</el-radio-button>
+          <el-radio-button value="select">点击下拉</el-radio-button>
+        </el-radio-group>
+      </div>
+    </section>
     <section class="settingSection" aria-labelledby="canvasCompositingTitle">
       <div class="settingHeader">
         <div class="settingInfo">

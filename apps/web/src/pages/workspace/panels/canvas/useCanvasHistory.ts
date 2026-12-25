@@ -1,3 +1,4 @@
+import { startTiming } from "@/lib/performanceDiagnostics";
 import { computed, nextTick, onScopeDispose, ref, shallowRef, toRaw, watch } from "vue";
 import { debounce, isEqual } from "lodash-es";
 import { useVueFlow, type Node, type Edge } from "@vue-flow/core";
@@ -280,17 +281,20 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
     if (!binding() || applying.value || grouping.value) return;
     // dirty 检查：无变化时跳过起拖、松手和菜单打开触发的全画布 JSON.stringify。
     if (!force && !dirty && snapshots.value.length > 0 && !remoteNodes.size && !remoteEdges.size) return;
-    applyRebase();
-    const key = captureKey();
-    dirty = false;
-    if (key === snapshots.value[cursor.value]?.key) return;
-    // ACT: 最多保存 100 步画布结构；节点内部内容、生成结果和外部文件不属于撤销历史。
-    snapshots.value = [...snapshots.value.slice(0, cursor.value + 1), capture(key)].slice(-101);
-    cursor.value = snapshots.value.length - 1;
-    const nodeIds = new Set(snapshots.value.flatMap(item => item.nodes.map(node => node.id)));
-    const edgeIds = new Set(snapshots.value.flatMap(item => item.edges.map(edge => edge.id)));
-    for (const id of nodeReferences.keys()) if (!nodeIds.has(id)) nodeReferences.delete(id);
-    for (const id of edgeReferences.keys()) if (!edgeIds.has(id)) edgeReferences.delete(id);
+    const finish = startTiming("history");
+    try {
+      applyRebase();
+      const key = captureKey();
+      dirty = false;
+      if (key === snapshots.value[cursor.value]?.key) return;
+      // ACT: 最多保存 100 步画布结构；节点内部内容、生成结果和外部文件不属于撤销历史。
+      snapshots.value = [...snapshots.value.slice(0, cursor.value + 1), capture(key)].slice(-101);
+      cursor.value = snapshots.value.length - 1;
+      const nodeIds = new Set(snapshots.value.flatMap(item => item.nodes.map(node => node.id)));
+      const edgeIds = new Set(snapshots.value.flatMap(item => item.edges.map(edge => edge.id)));
+      for (const id of nodeReferences.keys()) if (!nodeIds.has(id)) nodeReferences.delete(id);
+      for (const id of edgeReferences.keys()) if (!edgeIds.has(id)) edgeReferences.delete(id);
+    } finally { finish?.(); }
   }
 
   const debouncedCommit = debounce(() => commit(false), 0);
@@ -405,25 +409,22 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
     }
   }
 
-  flow.onNodeDragStart(({ nodes }) => {
+  // 画布统一掌握节点、选框及异常退出的生命周期。收尾已等过 DOM 刷新，连续起拖前同步封存上一组。
+  function beginDrag(nodes: Node[]) {
     if (!binding() || applying.value || dragging || !nodes.some(isPersistent)) return;
     record.cancel();
     commit(false);
     dragging = true;
     grouping.value++;
-  });
-  async function finishDrag(changed?: boolean) {
+  }
+  function finishDrag(changed: boolean) {
     if (!dragging) return;
-    const currentRevision = revision;
-    if (changed === true) dirty = true;
+    if (changed) dirty = true;
     dragging = false;
-    await nextTick();
-    if (currentRevision !== revision) return;
     grouping.value--;
     record.cancel();
     commit(false);
   }
-  flow.onNodeDragStop(() => { void finishDrag(); });
 
   watch(binding, value => {
     revision++;
@@ -444,5 +445,5 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
   onScopeDispose(() => { revision++; record.cancel(); });
 
   const getRetainedNodes = () => [...nodeReferences.values(), ...flow.getNodes.value.filter(isPersistent)];
-  return { canUndo, canRedo, record, commit, undo, redo, batch, finishDrag, rebase, syncBaseline, syncMediaOverride, getRetainedNodes, isApplying: () => applying.value };
+  return { canUndo, canRedo, record, commit, undo, redo, batch, beginDrag, finishDrag, rebase, syncBaseline, syncMediaOverride, getRetainedNodes, isApplying: () => applying.value };
 }

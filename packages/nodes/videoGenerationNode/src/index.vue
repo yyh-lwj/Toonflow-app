@@ -1,6 +1,7 @@
 <template>
   <nodeSkeleton
     v-bind="nodeProps"
+    class="videoGenerationNode"
     :titleDetail="resolution"
     :processing="nodeProcessing"
     v-model:bottomVisible="node.selected"
@@ -99,9 +100,10 @@
               :modelValue="selectedModel ? data.model : ''"
               :missing="!!data.model && !selectedModel && modelsLoaded"
               class="modelSelect"
+              :title="selectedModel?.label"
               filterable
               :loading="modelsLoading"
-              :disabled="generating || deleting"
+              :disabled="generating || deleting || !!previewOutput"
               placeholder="选择模型"
               aria-label="生成模型"
               noDataText="请先在设置中添加视频模型"
@@ -115,23 +117,29 @@
                   v-for="item in provider.models"
                   :key="item.modelId"
                   :label="item.label"
+                  :title="item.label"
                   :value="getNodeModelKey(item)">
                   <modelLabel :label="item.label" :providerId="item.providerId" :modelId="item.modelId" :tags="item.tags" :icon="item.icon" />
                 </el-option>
               </el-option-group>
             </modelSelect>
             <generationSettings
-              v-model:duration="data.duration"
+              :duration="data.duration"
+              :durationControl="durationControl"
+              :durations="durationOptions"
+              :preview="previewOutput"
+              @preview="previewDuration = $event"
               v-model:resolution="data.resolution"
               :ratio="data.ratio"
               v-model:mode="data.mode"
               v-model:generateAudio="data.generateAudio"
               v-model:other="data.other"
-              :ratios="ratioOptions"
+              :ratios="displayRatios"
+              :resolutions="resolutionOptions"
               :retake="data.retake"
               :model="selectedModel"
               :disabled="generating || deleting || !selectedModel"
-              @update:duration="rememberSettings"
+              @update:duration="commitDuration"
               @update:resolution="rememberSettings"
               @update:ratio="onRatioChange"
               @update:generateAudio="rememberSettings"
@@ -147,7 +155,7 @@
               <el-button
                 class="sendButton"
                 :icon="running ? IconPlayerStopFilled : IconArrowUp"
-                :disabled="costBlocked || actions?.processing || cancelling || deleting || uploading || (!generating && !pendingRecovery && (!selectedModel || (data.retake ? !retakeReady : !generationPrompt)))"
+                :disabled="costBlocked || actions?.processing || cancelling || deleting || uploading || (!generating && !pendingRecovery && (!!previewOutput || !selectedModel || (data.retake ? !retakeReady : !generationPrompt)))"
                 :title="running ? '停止生成' : pendingRecovery ? '复查任务' : data.retake ? '重拍所选片段' : '生成视频'"
                 :aria-label="running ? '停止生成' : pendingRecovery ? '复查任务' : data.retake ? '重拍所选片段' : '生成视频'"
                 @click="running ? generationState.cancel().catch(error => showNodeError(error, '停止生成失败')) : startGeneration().catch((error) => showNodeError(error, '视频生成失败'))" />
@@ -166,10 +174,10 @@
 import mediaNodePreview from "@toonflow/node-shared/mediaNodePreview";
 import { useMediaSize, useNodeVisible } from "@toonflow/node-shared/mediaThumbnail";
 import { useMediaPreview } from "@toonflow/node-shared/mediaPreview";
-import { computed, inject, nextTick, onMounted, onScopeDispose, provide, ref, shallowRef, watch } from "vue";
+import { computed, inject, nextTick, onMounted, onScopeDispose, provide, ref, shallowRef, watch, type ComputedRef } from "vue";
 import { ElButton, ElCard, ElOption, ElOptionGroup, ElDropdown, ElDropdownMenu, ElDropdownItem } from "element-plus";
 import { IconCameraAi, IconInfoCircle, IconSparkles, IconArrowUp, IconPlayerStopFilled, IconPlayerPlay, IconPlayerPause, IconTrash, IconReplace, IconMusic, IconLayersSubtract, IconScissors, IconMovie, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward, IconMagnet, IconMagnetOff } from "@tabler/icons-vue";
-import { defaultVideoRatio, findNodeModel, getNodeModelIdentity, getNodeModelKey, getRatioOverrideAspect, isRatioFollowActual, nextGenerationRatioOverride, nodeSkeleton, nodeTools, parseAspectRatio, resizeMediaNodeForAspect, resolveGenerationAspect, syncRatioOverride, useNode, useNodeModelSelection, z, type NodeMediaModel, type NodeMediaResult, type NodeMediaValue, type NodeVideoRequest, type NodeHandle, type RatioOverride } from "@toonflow/nodes-scaffold/runtime";
+import { startNodeTiming, defaultVideoRatio, findNodeModel, getNodeModelIdentity, getNodeModelKey, getRatioOverrideAspect, isRatioFollowActual, nextGenerationRatioOverride, nodeSkeleton, nodeTools, parseAspectRatio, resizeMediaNodeForAspect, resolveGenerationAspect, syncRatioOverride, useNode, useNodeModelSelection, z, type NodeMediaModel, type NodeMediaResult, type NodeMediaValue, type NodeVideoRequest, type NodeHandle, type RatioOverride } from "@toonflow/nodes-scaffold/runtime";
 import { getPlatformName, groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
 import { getVideoRatios } from "@toonflow/providers";
 import modelLabel from "@toonflow/node-shared/modelLabel";
@@ -216,6 +224,7 @@ type RetakeClip = { id: string; start: number; length: number; prompt: string; p
 type RetakeRecovery = { source: string; start: number; end: number; duration?: number };
 const isRetakeTime = (tag: PromptModel[number][number]) => tag.type === "Custom" && tag.html.startsWith('<span class="retakeTime">');
 const data = computed(() => node.data as { retake?: boolean; sceneSnap?: boolean; retakeClipId?: string; noRetakeClips?: boolean; otherClips?: RetakeClip[]; retakePromptInitialized?: boolean; clipStart?: number; clipLength?: number; prompt: string; promptModel: PromptModel; model: string; duration?: number; resolution: string; ratio: string; ratioOverride?: RatioOverride; mode: string; generateAudio: boolean; other: Record<string, unknown> });
+const durationControl = inject<ComputedRef<"slider" | "select">>("videoDurationControl", computed(() => "slider" as const));
 const isApplyingSnapshot = inject<() => boolean>("canvasSnapshotApplying", () => false);
 const isApplyingHistory = inject<() => boolean>("canvasHistoryApplying", () => false);
 if (data.value.retake) {
@@ -565,6 +574,7 @@ function getMatchingModes(choice?: NodeMediaModel, counts = mediaCounts.value) {
 
 function getDurations(choice: NodeMediaModel) {
   return [...new Set((choice.durationResolutionMap ?? []).flatMap((item) => item.duration))]
+    .filter(duration => Number.isFinite(duration) && duration > 0)
     .filter(duration => !data.value.retake || (duration >= 4 && duration <= 30 && (choice.providerId !== "multiTenant" || Number.isInteger(duration))))
     .sort((a, b) => a - b);
 }
@@ -606,6 +616,29 @@ function getOutputSettings(choice: NodeMediaModel, duration?: number) {
   return { resolution, ratio };
 }
 
+// 预览只推导显示值与报价。真实参数仍由原来的同步归一化处理，拖动不改比例锁和模型记忆。
+const durationOptions = computed(() => selectedModel.value ? getDurations(selectedModel.value) : []);
+const previewDuration = ref<number>();
+const previewOutput = computed(() => {
+  const duration = previewDuration.value;
+  const choice = selectedModel.value;
+  if (duration === undefined || !choice || data.value.retake || !durationOptions.value.includes(duration)) return;
+  return { duration, ...getOutputSettings(choice, duration) };
+});
+const resolutionOptions = computed(() => selectedModel.value
+  ? getResolutions(selectedModel.value, previewOutput.value?.duration ?? data.value.duration) : []);
+const displayRatios = computed(() => previewOutput.value
+  ? getVideoRatios(selectedModel.value?.durationResolutionMap, previewOutput.value.duration, previewOutput.value.resolution) : ratioOptions.value);
+
+function commitDuration(duration?: number) {
+  if (duration === undefined || data.value.retake || isApplyingSnapshot() || !durationOptions.value.includes(duration)) return;
+  if (duration !== data.value.duration) {
+    data.value.duration = duration;
+    rememberSettings();
+  }
+  previewDuration.value = undefined;
+}
+
 // ACT: 引用改变时只替换不适用的模式；普通媒体优先作为参考，避免自动变成首尾帧；撤销/重做与协作同步期间跳过归一化。
 function normalizeMode(choice = selectedModel.value, matches = matchingModes.value) {
   if (!choice || isApplyingSnapshot() || matches.some((item) => JSON.stringify(item) === data.value.mode)) return;
@@ -620,7 +653,7 @@ let configuring = false;
 // ACT: 参数在节点内归一化，未选中、未挂载底部设置时也可由 Agent 直接生成。
 function normalizeOutputSettings(choice = selectedModel.value) {
   if (!choice || isApplyingSnapshot()) return;
-  const durations = getDurations(choice);
+  const durations = durationOptions.value;
   // 重拍的时长跟随当前片段，只用来筛选可选的分辨率和比例。
   if (data.value.retake) data.value.duration = requestDuration(clipLength.value, choice) ?? durations[0];
   else if (!durations.includes(data.value.duration!)) data.value.duration = durations[0];
@@ -679,11 +712,18 @@ const retakeInputs = computed(() => trackClips.value.map((clip, index) => {
   const prompt = duration === undefined ? undefined : resolvePrompt(promptSections.value[index]!, duration);
   return prompt === undefined ? undefined : getGenerationInput(prompt, duration);
 }));
+// 只覆盖普通视频的三个输出字段，空提示词、引用顺序、音频和自定义参数沿用真实请求。
+const previewInput = computed(() => {
+  const input = generationInput.value;
+  const output = previewOutput.value;
+  if (!input || !output) return input;
+  return { ...input, duration: output.duration, resolution: output.resolution || undefined, ratio: output.ratio || undefined };
+});
 // 提交时原片换成拉伸到整秒的片段：报价按各段四舍五入后的时长计算参考视频，合计为各段之和。
-const priceInput = computed(() => !data.value.retake ? generationInput.value
+const priceInput = computed(() => !data.value.retake ? previewInput.value
   : trackClips.value.length <= maxRetakeClips && retakeInputs.value.length && retakeInputs.value.every(Boolean)
     ? retakeInputs.value.map(input => ({ ...input!, videoDurations: input!.videos?.map(() => input!.duration!) })) : undefined);
-const mediaQuote = useMediaPrice(ai, "video", () => priceInput.value, selectedModel);
+const mediaQuote = useMediaPrice(ai, "video", () => priceInput.value, selectedModel, () => previewDuration.value !== undefined);
 const generationState = useNodeGeneration(outputs, () => generationController?.abort(), {
   ai, models, quote: mediaQuote,
   retryApply: data.value.retake && getPlatformName()
@@ -696,12 +736,25 @@ const generationState = useNodeGeneration(outputs, () => generationController?.a
   },
 });
 const { generating, running, costBlocked, pendingRecovery, pendingApply, cancelling, progress } = generationState;
+// 只在预览期间监听外部变化，避免每个闲置节点都订阅快照和偏好。旧档位不能在松手时写回。
+watch(() => previewDuration.value !== undefined, (active, _, onCleanup) => {
+  if (!active) return;
+  const cancel = () => { previewDuration.value = undefined; };
+  onCleanup(watch([durationControl, selectedModel, durationOptions, isApplyingSnapshot, generating, deleting, () => data.value.retake], cancel, { flush: "sync" }));
+  // 外部设参在本轮渲染前取消预览。正常松手时让归一化先完成，避免中间值打断同键报价。
+  onCleanup(watch([() => data.value.duration, () => data.value.resolution, () => data.value.ratio, () => data.value.mode], cancel));
+}, { flush: "sync" });
 // 生成遮罩显示“生成中(14s)”，秒数从提交算起；其他成员的任务没有进度，只显示“生成中”。
 const now = ref(Date.now());
 watch(() => !!progress.value, (active, _previous, onCleanup) => {
   if (!active) return;
   now.value = Date.now();
-  const timer = setInterval(() => { now.value = Date.now(); }, 1000);
+  const timer = setInterval(() => {
+    // 与状态轮询独立，只测本地时钟回调。
+    const finish = startNodeTiming("videoTick");
+    now.value = Date.now();
+    finish?.();
+  }, 1000);
   onCleanup(() => clearInterval(timer));
 }, { immediate: true });
 const generationText = computed(() => progress.value ? `生成中(${formatElapsed(now.value - progress.value.startedAt)})` : "生成中");
@@ -808,9 +861,13 @@ watch([() => sizeFile.value?.url, sizeUnknown, visible], ([path, unknown, shown]
   const timer = window.setTimeout(() => {
     if (!current || sizeFile.value?.url !== path) return;
     let query: Promise<{ width: number; height: number }> | undefined;
+    const finish = startNodeTiming("sizeQuery");
     try { query = files.getWorkspaceFiles().imageSize?.(path); } catch { return; }
     if (!query) return;
-    void query.then(size => { if (current && sizeFile.value?.url === path) rememberSize(size.width, size.height, path); }, () => {});
+    void query.then(size => {
+      finish?.();
+      if (current && sizeFile.value?.url === path) rememberSize(size.width, size.height, path);
+    }, () => finish?.(1, false));
   }, 150);
   onCleanup(() => {
     current = false;
@@ -1023,6 +1080,7 @@ async function startGeneration() {
     generation = generationState.resume().catch(error => showNodeError(error, "视频任务复查失败"));
     return { status: "generating" };
   }
+  if (previewDuration.value !== undefined) throw new Error("请先确认视频时长");
   const choice = selectedModel.value;
   if (!choice) throw new Error("请先选择视频模型");
   if (data.value.retake && choice.providerId === "multiTenant") {
@@ -1260,6 +1318,15 @@ nodeTools.register({
 </script>
 
 <style scoped lang="scss">
+// 只去掉视频生成节点的直系外壳。保留边框宽度和 8px 内边距，测量、端口、手柄和加载遮罩仍按原盒定位。
+// 脚手架有多个根和传送层，直接匹配透传的类，不依赖父组件的作用域属性。
+:global(.nodeSkeleton.videoGenerationNode > .cardContainer > .contentCard.el-card) {
+  background: transparent;
+  border-color: transparent !important; // 选中时也要盖过脚手架的边框，避免插件加载顺序造成双环。
+  box-shadow: none;
+  outline: none;
+}
+
 .videoContent {
   .nodeSkeleton.resized & {
     height: 100%;
@@ -1275,7 +1342,11 @@ nodeTools.register({
   place-items: center;
   min-height: 144px;
   overflow: hidden;
-  border-radius: var(--el-border-radius-base);
+  border-radius: var(--ui-radius-large);
+  background: var(--uiSurface);
+
+  // 选中和连接目标都在媒体上画环，阴影不参与布局，拖拽时由画布的降级样式关闭。
+  .contentCard.selected & { box-shadow: 0 0 0 1.5px var(--uiFocus); }
 
   .videoEmpty {
     display: grid;
@@ -1418,26 +1489,52 @@ nodeTools.register({
   font-size: 12px;
 }
 
+.promptCard {
+  border-radius: var(--uiPanelRadius);
+  background: var(--uiSurface);
+  border-color: var(--uiDivider);
+  box-shadow: var(--uiPanelShadow);
+
+  &:hover { border-color: var(--uiControlBorder); }
+  &:focus-within { border-color: var(--uiFocus); }
+}
+
+// 放大时同一行会移到弹窗，样式不能依赖上面的卡片祖先。
 .promptFooter {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: flex-start;
   gap: 12px;
 
+  &::before {
+    content: "";
+    position: absolute;
+    inset: -8px 0 auto;
+    height: 1px;
+    background: var(--uiDivider);
+    pointer-events: none;
+  }
+
+  // 优先收缩模型名，保留参数胶囊、报价和各任务操作的完整热区。
   .modelSelect {
-    width: 280px;
+    flex: 0 1 280px;
     min-width: 0;
 
     &:deep(.el-select__wrapper) {
       gap: 6px;
       padding: 0;
       box-shadow: none;
+      border-radius: var(--uiPillRadius);
       background: transparent;
     }
+    &:deep(.el-select__wrapper:hover:not(.is-disabled)) { background: var(--uiHover); }
+    &:deep(.el-select__wrapper.is-focused) { box-shadow: inset 0 0 0 1px var(--uiFocus); }
   }
 
   .generationActions {
     display: flex;
+    flex: none;
     align-items: center;
     gap: 8px;
     margin-left: auto;
@@ -1447,12 +1544,21 @@ nodeTools.register({
       height: 32px;
       margin-left: 0;
       padding: 0;
-      --el-button-bg-color: var(--el-text-color-primary);
-      --el-button-border-color: transparent;
-      --el-button-text-color: var(--el-bg-color);
-      --el-button-hover-bg-color: var(--el-text-color-regular);
-      --el-button-hover-border-color: transparent;
-      --el-button-hover-text-color: var(--el-bg-color);
+      border-radius: var(--uiPillRadius);
+      --el-button-bg-color: var(--el-color-primary);
+      --el-button-border-color: var(--uiFocus);
+      --el-button-text-color: var(--uiOnAccent);
+      --el-button-hover-bg-color: var(--el-color-primary);
+      --el-button-hover-border-color: var(--uiFocus);
+      --el-button-hover-text-color: var(--uiOnAccent);
+      --el-button-active-bg-color: var(--el-color-primary);
+      --el-button-active-text-color: var(--uiOnAccent);
+      --el-button-disabled-bg-color: var(--uiHover);
+      --el-button-disabled-border-color: var(--uiDivider);
+      --el-button-disabled-text-color: var(--el-text-color-secondary);
+
+      &:hover:not(.is-disabled) { box-shadow: 0 0 0 3px var(--uiSelected); }
+      &:focus-visible { outline: 2px solid var(--uiFocus); outline-offset: 2px; }
     }
   }
 }
