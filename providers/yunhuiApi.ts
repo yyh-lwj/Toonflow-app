@@ -138,7 +138,7 @@ const PRICING_CACHE_TTL_MS = 5 * 60 * 1000;
 
 const MI_HD = "mi-seedance2.5-1080p";
 
-// 2026-12-25（3.1.9）：新增 B版-seedance-2.6-720，下架 cc-seedance-2.5-480/720/1080（内置 36→34 款）；标记块内须保持纯 JSON 勿加注释。
+// 2026-12-25（3.1.10）：新增 原生满血-seedance-2.5-按秒、特价-seedance-2.6flash-按秒，下架 按秒-seedance-2.6flash（内置 34→35 款）；标记块内须保持纯 JSON 勿加注释。
 const MODEL_SPECS: Record<string, ModelSpec> = /* __MODEL_SPECS_START__ */ {
   "上新-seedence-2.5-720": {
     "durations": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
@@ -445,19 +445,6 @@ const MODEL_SPECS: Record<string, ModelSpec> = /* __MODEL_SPECS_START__ */ {
     "httpsOnly": true,
     "promptMaxChars": 20000
   },
-  "按秒-seedance-2.6flash": {
-    "durations": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
-    "resolutions": ["480p", "720p", "1080p"],
-    "defaultResolution": "480p",
-    "defaultDuration": 15,
-    "defaultRatio": "16:9",
-    "maxImages": 10,
-    "maxVideos": 0,
-    "maxAudios": 5,
-    "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
-    "urlFields": true,
-    "httpsOnly": true
-  },
   "特价-Kling-4.5-480p": {
     "durations": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25],
     "resolutions": ["480p"],
@@ -555,11 +542,40 @@ const MODEL_SPECS: Record<string, ModelSpec> = /* __MODEL_SPECS_START__ */ {
     "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
     "urlFields": true,
     "httpsOnly": true
+  },
+  "原生满血-seedance-2.5-按秒": {
+    "durations": [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
+    "resolutions": ["480p", "720p", "1080p"],
+    "defaultResolution": "720p",
+    "defaultDuration": 10,
+    "defaultRatio": "16:9",
+    "maxImages": 30,
+    "maxVideos": 10,
+    "maxAudios": 10,
+    "maxTotalAssets": 50,
+    "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    "urlFields": true,
+    "httpsOnly": true
+  },
+  "特价-seedance-2.6flash-按秒": {
+    "durations": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
+    "resolutions": ["480p", "720p"],
+    "defaultResolution": "480p",
+    "defaultDuration": 15,
+    "defaultRatio": "16:9",
+    "maxImages": 10,
+    "maxVideos": 0,
+    "maxAudios": 5,
+    "maxTotalAssets": 15,
+    "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    "urlFields": true,
+    "httpsOnly": true,
+    "promptMaxChars": 10000
   }
 } /* __MODEL_SPECS_END__ */;
 
 // 广场备用单价，按人民币展示。优先读取广场实时公开价。
-// 2026-12-25（3.1.9）：新增 B版-seedance-2.6-720（按次 3 元），删除 cc-seedance-2.5-480/720/1080；标记块内须保持纯 JSON 勿加注释。
+// 2026-12-25（3.1.10）：新增 原生满血-seedance-2.5-按秒、特价-seedance-2.6flash-按秒（按秒计费），删除 按秒-seedance-2.6flash；标记块内须保持纯 JSON 勿加注释。
 const FALLBACK_PRICING: Record<string, FallbackPricingEntry> = /* __FALLBACK_PRICING_START__ */ {
   "上新-seedence-2.5-720": {
     "unit": "request",
@@ -697,14 +713,6 @@ const FALLBACK_PRICING: Record<string, FallbackPricingEntry> = /* __FALLBACK_PRI
       "1080p": 6.8
     }
   },
-  "按秒-seedance-2.6flash": {
-    "unit": "second",
-    "byResolution": {
-      "480p": 0.1,
-      "720p": 0.13,
-      "1080p": 0.32
-    }
-  },
   "特价-Kling-4.5-480p": {
     "unit": "request",
     "price": 1.8
@@ -745,6 +753,21 @@ const FALLBACK_PRICING: Record<string, FallbackPricingEntry> = /* __FALLBACK_PRI
       "480p": 3.5,
       "720p": 4.2,
       "1080p": 5
+    }
+  },
+  "原生满血-seedance-2.5-按秒": {
+    "unit": "second",
+    "byResolution": {
+      "480p": 0.2,
+      "720p": 0.27,
+      "1080p": 0.56
+    }
+  },
+  "特价-seedance-2.6flash-按秒": {
+    "unit": "second",
+    "byResolution": {
+      "480p": 0.08,
+      "720p": 0.1
     }
   }
 } /* __FALLBACK_PRICING_END__ */;
@@ -1350,8 +1373,8 @@ async function pollAndDownloadVideo(ctx: ProviderContext, apiKey: string, taskId
 export default {
   id: "yunhuiApi",
   label: "云绘API",
-  // 2026-12-25 升版 3.1.9：同步广场 37→35 款变动
-  version: "3.1.9",
+  // 2026-12-25 升版 3.1.10：同步广场 35→36 款变动（新增 2 款、下架 1 款）
+  version: "3.1.10",
   apiUrl: "https://ai.yunhuiart.cn",
   modelsUrl: "https://ai.yunhuiart.cn/v1/models?type=video",
 
@@ -1364,7 +1387,7 @@ export default {
       .map(item => typeof (item as { id?: unknown })?.id === "string" ? (item as { id: string }).id.trim() : "")
       .filter(Boolean);
     const remoteMap = await fetchRemotePricingMap(this);
-    // 广场 /api/pricing 的 data 才是当前在架名单（与广场页面 35 个一致，2026-12-25）；
+    // 广场 /api/pricing 的 data 才是当前在架名单（与广场页面 36 个一致，2026-12-25）；
     // /v1/models 会混入已下架模型，只在广场接口失败时兜底。
     const plazaIds = [...(remoteMap?.keys() ?? [])];
     const wanted = remoteMap && v1Available ? ids.filter(id => plazaIds.includes(id)) : remoteMap ? plazaIds : ids;
@@ -1386,8 +1409,8 @@ export default {
     }
     return { data };
   },
-  // 2026-12-25（3.1.9）：内置款数 36→34、广场 37→35，补充 B版-seedance-2.6-720 提醒
-  readme: "已内置 34 款视频模型规格（公开广场在售 35 款，未内置型号由广场接口动态解析；更新日期：2026-12-25），支持在 Toonflow 中点击「获取模型」拉取当前密钥可用名单与广场在售名单交集。\n- 请在配置中填写云绘 API Key。人民币估价优先读取广场实时价并缓存 5 分钟，失败时使用内置备用价并标注；未填提示词或尚未添加参考素材时亦可预估价格，实际扣费以账号账单为准。\n- 账户余额查询：请在配置中可选填写「余额只读令牌」（登录 https://ai.yunhuiart.cn/balance-access/ 创建 yhbal_ 开头的只读令牌），余额数值与站内显示一致（单位：元）；不填不影响生成，仅查询余额时会提示填写。\n- 支持通过「获取模型」同步账号可见模型；价格接口故障时按 Key 可用名单降级，但无内置规格的新模型不会写入配置。若拉到已收录规格外的新模型，生成视频时会先拦下并提醒运行更新小工具。\n- BT-kling-4.5-按秒 仅支持文字、首帧或首尾帧（最多 2 张图）；480p 选择 3–9 秒将原样提交，上游可能拒绝。\n- BT-kling-4.5-1080 仅支持文字、首帧或首尾帧（最多 2 张图，第一张为首帧、第二张为尾帧），不支持其他参考素材或音频开关。\n- 特价-Kling-4.5-480p 仅支持文字、首帧或首尾帧（最多 2 张图），提示词最多 12000 字符。\n- pw-Kling 4.5（ID 含空格）支持文生、1 张首帧、2 张首尾帧及 3–10 张全能参考，提示词最多 20000 字符，请通过参考图传入。\n- Jo-vidu-q4-nopeak 参考素材合计最多 18 份；VA-seedance-2.6flash 参考素材合计最多 20 份。\n- X-muse-2.0 参考素材合计最多 30 份，提示词最多 25000 字符。\n- 官渠-seedance-2.6-720 支持首尾帧（请通过参考图传入）、最多 30 张图与 10 段音频，不支持参考视频，提示词最多 10000 字符。\n- B版-seedance-2.6-720 参考素材合计最多 30 项，按次 3 元/条（不乘时长，参考素材不另收费）；广场特别提醒：出来的台词可能乱说，介意勿用。\n- PW-muse-video-2 与 mi-seedance2.5-1080p 省略比例时交由平台决定。\n- 满参-seedance-2.6-720p 默认比例为 auto，混合素材最多 30 项。\n- 按秒-seedance-2.6 若附带参考视频，实测总时长四舍五入后与生成秒数相加计费（取整须为正数且取整前不超生成时长）；估价缺少参考视频时长时仅显示起步价。\n- 特价福利-happywan-按秒 参考素材合计最多 60 份，提示词最多 25000 字符；若附带参考视频，参考视频时长合计向上取整到秒按同档秒价另收，估价缺少参考视频时长时仅显示起步价。\n- mi-seedance2.5-1080p 有参考视频时按另一档单价计费。\n- 上新-magi-2-1080p 参考音频需搭配图片且合计不超过 30 秒。\n- pw-pixverse-v7 按专项文档与广场计费不支持参考视频，每段参考音频须为 3–30 秒。\n- 官转-happywan-按秒 支持 4–45 秒。\n- wt-seedance-2.5-720 音视频参考合计最多 10 项，所有素材合计最多 30 项。\n- 素材上传与任务恢复沿用云绘 R2 接口及原任务编号恢复机制。",
+  // 2026-12-25（3.1.10）：内置款数 34→35、广场 35→36，日期保持 2026-12-25
+  readme: "已内置 35 款视频模型规格（公开广场在售 36 款，未内置型号由广场接口动态解析；更新日期：2026-12-25），支持在 Toonflow 中点击「获取模型」拉取当前密钥可用名单与广场在售名单交集。\n- 请在配置中填写云绘 API Key。人民币估价优先读取广场实时价并缓存 5 分钟，失败时使用内置备用价并标注；未填提示词或尚未添加参考素材时亦可预估价格，实际扣费以账号账单为准。\n- 账户余额查询：请在配置中可选填写「余额只读令牌」（登录 https://ai.yunhuiart.cn/balance-access/ 创建 yhbal_ 开头的只读令牌），余额数值与站内显示一致（单位：元）；不填不影响生成，仅查询余额时会提示填写。\n- 支持通过「获取模型」同步账号可见模型；价格接口故障时按 Key 可用名单降级，但无内置规格的新模型不会写入配置。若拉到已收录规格外的新模型，生成视频时会先拦下并提醒运行更新小工具。\n- BT-kling-4.5-按秒 仅支持文字、首帧或首尾帧（最多 2 张图）；480p 选择 3–9 秒将原样提交，上游可能拒绝。\n- BT-kling-4.5-1080 仅支持文字、首帧或首尾帧（最多 2 张图，第一张为首帧、第二张为尾帧），不支持其他参考素材或音频开关。\n- 特价-Kling-4.5-480p 仅支持文字、首帧或首尾帧（最多 2 张图），提示词最多 12000 字符。\n- pw-Kling 4.5（ID 含空格）支持文生、1 张首帧、2 张首尾帧及 3–10 张全能参考，提示词最多 20000 字符，请通过参考图传入。\n- Jo-vidu-q4-nopeak 参考素材合计最多 18 份；VA-seedance-2.6flash 参考素材合计最多 20 份。\n- X-muse-2.0 参考素材合计最多 30 份，提示词最多 25000 字符。\n- 官渠-seedance-2.6-720 支持首尾帧（请通过参考图传入）、最多 30 张图与 10 段音频，不支持参考视频，提示词最多 10000 字符。\n- B版-seedance-2.6-720 参考素材合计最多 30 项，按次 3 元/条（不乘时长，参考素材不另收费）；广场特别提醒：出来的台词可能乱说，介意勿用。\n- PW-muse-video-2 与 mi-seedance2.5-1080p 省略比例时交由平台决定。\n- 满参-seedance-2.6-720p 默认比例为 auto，混合素材最多 30 项。\n- 按秒-seedance-2.6 若附带参考视频，实测总时长四舍五入后与生成秒数相加计费（取整须为正数且取整前不超生成时长）；估价缺少参考视频时长时仅显示起步价。\n- 特价福利-happywan-按秒 参考素材合计最多 60 份，提示词最多 25000 字符；若附带参考视频，参考视频时长合计向上取整到秒按同档秒价另收，估价缺少参考视频时长时仅显示起步价。\n- mi-seedance2.5-1080p 有参考视频时按另一档单价计费。\n- 上新-magi-2-1080p 参考音频需搭配图片且合计不超过 30 秒。\n- pw-pixverse-v7 按专项文档与广场计费不支持参考视频，每段参考音频须为 3–30 秒。\n- 官转-happywan-按秒 支持 4–45 秒。\n- wt-seedance-2.5-720 音视频参考合计最多 10 项，所有素材合计最多 30 项。\n- 素材上传与任务恢复沿用云绘 R2 接口及原任务编号恢复机制。",
   rules: RULES,
   models: [],
 

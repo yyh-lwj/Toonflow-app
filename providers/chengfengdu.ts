@@ -198,7 +198,7 @@ function intRange(min: number, max: number): number[] {
   return list;
 }
 
-// 2026-12-25（2.6.12）：下架 seedance-2.0-720p 与 seedance_v2.5；保留 seedance_v2.5_full 与 seedance_v2.5-s2。
+// 2026-12-25（2.6.13）：下架 lz-sd2.6flash（wan-3-480p、wan-pro-480p 不在静态表，靠动态目录自动删除）；静态视频 21→20 款。
 const MODEL_SPECS: Record<string, ModelSpec> = {
   "seedance-2.0-mini-s2": {
     label: "按条-Seedance-2.0-mini-480",
@@ -342,17 +342,6 @@ const MODEL_SPECS: Record<string, ModelSpec> = {
     maxImages: 30,
     maxPrompt: 8000,
     pricing: {"type": "fixed", "credits": 650},
-  },
-  "lz-sd2.6flash": {
-    label: "按条-SD2.6flash-720",
-    resolutions: ["720p"],
-    defaultResolution: "720p",
-    durations: intRange(4, 30),
-    defaultDuration: 5,
-    ratios: ["16:9", "9:16", "1:1", "21:9", "4:3", "3:4"],
-    maxImages: 10,
-    maxPrompt: 0,
-    pricing: {"type": "fixed", "credits": 330},
   },
   "seedance-2.6-z2-flash-480p": {
     label: "按条- Seedance 2.6 · 480P",
@@ -1486,8 +1475,8 @@ async function pollAndDownloadTask(
 export default {
   id: "chengfengdu",
   label: "乘风渡AI",
-  // 2026-12-25 升版 2.6.12：同步移除已下架的 seedance-2.0-720p 与 seedance_v2.5
-  version: "2.6.12",
+  // 2026-12-25 升版 2.6.13：同步下架 lz-sd2.6flash（wan-3-480p、wan-pro-480p 靠动态目录自动删除），内置 22→21 款
+  version: "2.6.13",
   apiUrl: "https://chengfengdu.icu",
   modelsUrl: "https://chengfengdu.icu/public/api-catalog",
   transformModels(this: ProviderContext, payload: unknown) {
@@ -1614,9 +1603,9 @@ export default {
     }
     return { data: models };
   },
-  // 2026-12-25（2.6.12）：内置款数同步为 22（SD 视频 21 + 图片 1），日期保持 2026-12-25
+  // 2026-12-25（2.6.13）：内置款数同步为 21（SD 视频 20 + 图片 1），日期保持 2026-12-25
   readme:
-    "乘风渡AI 开放 API v1 视频与图片生成供应商（更新日期：2026-12-25）。\n\n- 获取密钥：登录 https://chengfengdu.icu/developers 在控制台自助创建 `cfd_live_...` 格式的 API Key。\n- 模型列表：内置 22 款模型作初始列表，包含 21 款 Seedance (SD) 系列视频模型与 1 款高清生图模型（`gpt-image-2.6-sunburst-s2`，即「gpt-image-2.6-sunburst · 高清生图」），已补齐时长、分辨率、比例与参考图模式；通过「获取模型」按钮可拉取平台当前在架视频模型与该高清生图模型并整体替换列表，下架模型自动删除（开启「只保留 SD 模型」时，该图片模型及其他非 SD 模型会被过滤）；对新拉取的视频模型会自动读取平台实时能力规格进行校验与调用。\n- 支持能力：视频支持文生视频、单图生视频与多图参考生视频；图片新增 `gpt-image-2.6-sunburst · 高清生图`（支持文生图与多图参考生图，提供 1K/2K/4K 三档分辨率、7 种画幅比例，全档统一 1 积分/张按张计费，最多支持 16 张参考图）；同时支持积分余额查询、实时报价（未填提示词或未添加参考图时亦可预估，quote 接口不可用时自动回退本地估价）、异步任务恢复与鉴权成品下载。\n- 注意事项：图片生成当前仅开放 `gpt-image-2.6-sunburst-s2` 这一个高清生图模型，平台其他图片模型与音频生成暂未接入；视频暂不支持参考视频、参考音频与独立尾帧字段；平台生成的成品默认保留 24 小时，任务完成后会自动下载回本地保存。",
+    "乘风渡AI 开放 API v1 视频与图片生成供应商（更新日期：2026-12-25）。\n\n- 获取密钥：登录 https://chengfengdu.icu/developers 在控制台自助创建 `cfd_live_...` 格式的 API Key。\n- 模型列表：内置 21 款模型作初始列表，包含 20 款 Seedance (SD) 系列视频模型与 1 款高清生图模型（`gpt-image-2.6-sunburst-s2`，即「gpt-image-2.6-sunburst · 高清生图」），已补齐时长、分辨率、比例与参考图模式；通过「获取模型」按钮可拉取平台当前在架视频模型与该高清生图模型并整体替换列表，下架模型自动删除（开启「只保留 SD 模型」时，该图片模型及其他非 SD 模型会被过滤）；对新拉取的视频模型会自动读取平台实时能力规格进行校验与调用。\n- 支持能力：视频支持文生视频、单图生视频与多图参考生视频；图片新增 `gpt-image-2.6-sunburst · 高清生图`（支持文生图与多图参考生图，提供 1K/2K/4K 三档分辨率、7 种画幅比例，全档统一 1 积分/张按张计费，最多支持 16 张参考图）；同时支持积分余额查询、实时报价（未填提示词或未添加参考图时亦可预估，quote 接口不可用时自动回退本地估价）、异步任务恢复与鉴权成品下载。\n- 注意事项：图片生成当前仅开放 `gpt-image-2.6-sunburst-s2` 这一个高清生图模型，平台其他图片模型与音频生成暂未接入；视频暂不支持参考视频、参考音频与独立尾帧字段；平台生成的成品默认保留 24 小时，任务完成后会自动下载回本地保存。",
   rules: [
     {
       type: "input",
@@ -1644,7 +1633,7 @@ export default {
       value: false,
     },
   ],
-  // 2026-12-25（2.6.12）：已移除下架的 seedance-2.0-720p 与 seedance_v2.5；共 22 款（21 款 SD 视频 + 1 款图片）
+  // 2026-12-25（2.6.13）：已移除下架的 lz-sd2.6flash；共 21 款（20 款 SD 视频 + 1 款图片）
   models: [
     {
       "id": "seedance-2.0-mini-s2",
@@ -1761,15 +1750,6 @@ export default {
       "mode": ["text", "singleImage", ["imageReference:30"]],
       "durationResolutionMap": [
         { "duration": [5, 8, 10, 15, 20, 30], "resolution": ["720p"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
-      ]
-    },
-    {
-      "id": "lz-sd2.6flash",
-      "label": "按条-SD2.6flash-720",
-      "type": "video",
-      "mode": ["text", "singleImage", ["imageReference:10"]],
-      "durationResolutionMap": [
-        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p"], "ratio": ["16:9", "9:16", "1:1", "21:9", "4:3", "3:4"] }
       ]
     },
     {
