@@ -6,6 +6,7 @@ export * from "./nodeInputs";
 export * from "./nodeEvent";
 export * from "./nodeTools";
 export * from "./workspaceFiles";
+export * from "./mediaSize";
 export * from "./useZoomLevel";
 export { useNodePreviewReady } from "./useNodePreviewReady";
 

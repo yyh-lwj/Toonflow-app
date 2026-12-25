@@ -60,7 +60,7 @@ import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useNode, useVueFlow } from "@vue-flow/core";
 import { ElButton, ElMessage } from "element-plus";
 import { IconBrush, IconEraser, IconSquare, IconCircle, IconTypography, IconArrowBackUp, IconArrowForwardUp, IconTrash, IconDeviceFloppy, IconX } from "@tabler/icons-vue";
-import { uploadNodeFile, useNodeFiles } from "@toonflow/nodes-scaffold/runtime";
+import { isRatioFollowActual, uploadNodeFile, useNodeFiles } from "@toonflow/nodes-scaffold/runtime";
 import { translate } from "@toonflow/i18n/vue";
 import { showNodeError } from "@toonflow/node-shared/showNodeError";
 import { useMediaPreview } from "@toonflow/node-shared/mediaPreview";
@@ -72,7 +72,7 @@ import { buildInpaintPrompt, type InpaintDraftInput } from "../imageInpaint";
 
 // file 是 src 对应的工作区文件，用于读取与缩放相称的缩略图；不传时始终显示原图。eager 表示节点还不知道这张图的尺寸，需要读取原图得到。
 const props = defineProps<{ src: string; file?: NodeMediaValue; eager?: boolean; alt: string; toolbarTarget?: HTMLElement; disabled?: boolean; imageFormat?: string }>();
-const emit = defineEmits<{ error: [error: Error]; size: [width: number, height: number] }>();
+const emit = defineEmits<{ error: [error: Error]; size: [width: number, height: number, path?: string] }>();
 const { src: previewSrc, preparing: preparingPreview, error: previewError, handleError, handleLoaded } = useMediaPreview(() => props.src, "image");
 const previewFailure = computed(() => props.imageFormat && previewError.value ? `无法处理这张 ${props.imageFormat} 图片：${previewError.value}。可先转为 PNG 或 JPEG 再导入。` : previewError.value);
 watch(previewError, message => { if (message) emit("error", new Error(previewFailure.value)); });
@@ -167,16 +167,29 @@ async function loadOriginal() {
   return image.naturalWidth ? image : undefined;
 }
 
+function srcMatchesPath(address: string, path?: string) {
+  if (!path) return true;
+  try {
+    const parsed = new URL(address, document.baseURI);
+    if (parsed.pathname === "/api/workspaces/files/read") {
+      const queryPath = parsed.searchParams.get("path");
+      return queryPath === null || queryPath === path;
+    }
+  } catch { /* 非工作区读取地址由调用方生命周期保证 */ }
+  return true;
+}
+
 function imageLoaded(event: Event) {
   const image = event.target as HTMLImageElement;
-  if (image !== sourceImage.value || !previewSrc.value) return;
+  const path = props.file?.url;
+  if (image !== sourceImage.value || !previewSrc.value || !srcMatchesPath(props.src, path)) return;
   const expected = new URL(previewSrc.value, document.baseURI).href;
   if (image.currentSrc !== expected && image.currentSrc !== previewSrc.value) return;
   handleLoaded(event);
   originalLoaded.value = true;
   if (image.naturalWidth && image.naturalHeight) {
     imageRatio.value = image.naturalWidth / image.naturalHeight;
-    emit("size", image.naturalWidth, image.naturalHeight);
+    emit("size", image.naturalWidth, image.naturalHeight, path);
   }
 }
 
@@ -461,12 +474,19 @@ async function createInpaint(input: InpaintDraftInput, signal: AbortSignal) {
       requestSignal.throwIfAborted();
       await workspace.rename(path, paths[index]!);
     }
+    const sourceUrl = node.data.outputs?.image?.value?.url ?? "";
+    const nodeRatio = typeof node.data.ratio === "string" ? node.data.ratio : undefined;
+    const followActual = isRatioFollowActual(node.data.ratioOverride, sourceUrl, nodeRatio);
+    const sourceSize = sourceImage.value?.naturalWidth && sourceImage.value?.naturalHeight
+      ? { width: sourceImage.value.naturalWidth, height: sourceImage.value.naturalHeight }
+      : undefined;
     const result = await createVariation({
       label: translate("涂抹重画"), nodeId, prompt: buildInpaintPrompt(input.prompt),
       model: typeof node.data.model === "string" ? node.data.model : "",
       size: typeof node.data.size === "string" ? node.data.size : "",
-      ratio: typeof node.data.ratio === "string" ? node.data.ratio : "16:9",
-      inpaint: { source: node.data.outputs?.image?.value?.url ?? "", original: paths[0]!, guide: paths[1]!, mask: paths[2]!, images: input.images ?? [] },
+      ratio: !followActual && nodeRatio ? nodeRatio : "",
+      sourceSize,
+      inpaint: { source: sourceUrl, original: paths[0]!, guide: paths[1]!, mask: paths[2]!, images: input.images ?? [] },
     }, requestSignal);
     committed = true;
     cancel();

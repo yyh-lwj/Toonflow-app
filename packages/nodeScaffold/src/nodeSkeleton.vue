@@ -158,7 +158,7 @@
     <div
       class="cardContainer"
       :class="{ targetZones: !readOnly && !loading && !documentTarget && !localStartHandle }"
-      :style="mediaWidth ? { flex: 'none', height: `${(mediaWidth - 18) / mediaAspect! + 18}px` } : undefined">
+      :style="mediaWidth ? { flex: 'none', height: `${(mediaWidth - mediaChrome) / mediaAspect! + mediaChrome}px` } : undefined">
       <span v-if="documentTarget && titleDetail" class="documentDetail" dir="ltr">{{ titleDetail }}</span>
       <!-- ACT: 卡片直接写成与 el-card 相同的结构和类名，不为每个节点多建一个组件实例；样式仍来自 Element Plus。 -->
       <div
@@ -229,7 +229,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, nextTick, onScopeDispose, provide, ref, shallowRef, watch, watchEffect, type Component, type ShallowRef } from "vue";
+import { computed, inject, nextTick, onScopeDispose, provide, ref, shallowRef, toRaw, watch, watchEffect, type Component, type Ref, type ShallowRef } from "vue";
 import { Handle, Position, getTransformForBounds, pointToRendererPoint, useNode, useVueFlow, wheelDelta } from "@vue-flow/core";
 import {
   IconRefresh,
@@ -250,7 +250,9 @@ import {
 import { ElCard, ElButton, ElDivider, ElDropdown, ElDropdownMenu, ElDropdownItem, ElLoading, ElMessage } from "element-plus";
 import type { DropdownInstance } from "element-plus";
 import { getAssetOutputs, validateConnection } from "./connection";
+import { calcDefaultMediaWidth, calcMinMediaWidth, mediaChrome, minMediaNodeWidth } from "./mediaSize";
 import { useNodeEvent } from "./nodeEvent";
+import { scheduleNodeInternals } from "./useNode";
 import { useOffscreen } from "./useOffscreen";
 import type { NodeConnectionFeedback, NodeData, NodeHandle } from "./connection";
 import type { NodeOutput } from "./values";
@@ -396,16 +398,16 @@ const {
   onSelectionStart,
 } = useVueFlow();
 const batchHistory = inject<((action: () => Promise<void>) => Promise<void>) | undefined>("batchCanvasHistory", undefined);
-// 卡片边框 2px 与内边距 16px 之外的内容区按媒体比例铺满；拖动卡片高度不能低于端口所需高度。
-const mediaMinWidth = computed(() => Math.max(160, (cardHeight.value - 18) * (props.mediaAspect || 0) + 18));
-// 媒体节点只取保存的宽度，高度由比例计算，未缩放时内容高 240。
+// 卡片边框 2px 与内边距 16px 之外的内容区按媒体比例铺满；拖动卡片高度不能低于端口所需高度，与占位及面积换算共用 calcMinMediaWidth。
+const mediaMinWidth = computed(() => calcMinMediaWidth(props.mediaAspect || 0, cardHeight.value));
+// 媒体节点优先沿用保存宽度；未缩放时按等视觉面积公式（基准方图 280、长边上限 440）计算，不写 node.style、不标脏。
 // 高度写在 cardContainer：el-card 自带全属性过渡，直接改卡片高度会让缩放滞后。
 const mediaWidth = computed(() => {
   const aspect = props.mediaAspect;
-  if (!aspect || !Number.isFinite(aspect) || documentTarget.value) return;
+  if (!aspect || !Number.isFinite(aspect) || aspect <= 0 || documentTarget.value) return;
   const style = typeof node.style === "function" ? node.style(node) : node.style;
   const width = props.readOnly ? NaN : Number.parseFloat(String(style?.width));
-  return Math.max(mediaMinWidth.value, Number.isFinite(width) ? width : 240 * aspect + 18);
+  return Math.max(mediaMinWidth.value, Number.isFinite(width) && width > 0 ? width : calcDefaultMediaWidth(aspect, cardHeight.value));
 });
 // 直接在 .vue-flow__node 上维护 mediaSizedNode 类，避免使用祖先 :has() 放大 WebKit 样式失效。
 watch([skeletonElement, () => !!mediaWidth.value], ([element, sized], _previous, onCleanup) => {
@@ -456,12 +458,12 @@ function setNodeSize(base: { width: number; height: number }, dx: number, dy: nu
   const style = typeof node.style === "function" ? node.style(node) : node.style;
   const aspect = mediaWidth.value && props.mediaAspect;
   if (!aspect) {
-    node.style = { ...style, width: `${Math.max(160, base.width + dx)}px`, height: `${Math.max(cardHeight.value + titleHeight, base.height + dy)}px` };
+    node.style = { ...style, width: `${Math.max(minMediaNodeWidth, base.width + dx)}px`, height: `${Math.max(cardHeight.value + titleHeight, base.height + dy)}px` };
     return;
   }
   // 媒体节点锁定比例：按位移更大的方向换算宽度；保存高度供媒体清空后保持外框。
   const width = Math.max(mediaMinWidth.value, base.width + (Math.abs(dx) >= Math.abs(dy * aspect) ? dx : dy * aspect));
-  node.style = { ...style, width: `${width}px`, height: `${(width - 18) / aspect + 18 + titleHeight}px` };
+  node.style = { ...style, width: `${width}px`, height: `${(width - mediaChrome) / aspect + mediaChrome + titleHeight}px` };
 }
 
 function moveResize(event: PointerEvent) {
@@ -493,6 +495,14 @@ function resizeWithKeyboard(event: KeyboardEvent) {
 
 onScopeDispose(() => finishResize());
 watch(() => [interactive.value, props.loading, documentTarget.value], () => finishResize());
+// 比例变化后统一走 rAF 合批更新连线端点；面积守恒换算仅由主动改比例的一方执行，避免首次解析、协作同步和撤销重做二次换算。
+watch(() => props.mediaAspect, () => {
+  if (!documentTarget.value) {
+    void nextTick(() => {
+      if (!documentTarget.value) scheduleNodeInternals(updateNodeInternals, nodeId);
+    });
+  }
+});
 const localStartHandle = computed(() => (connectionStartHandle.value?.nodeId === nodeId ? connectionStartHandle.value : undefined));
 // 输入命中区按卡片高度均分，起点相对 18px 端口的左上角计算。
 function getHandleStyle(index: number, count: number) {
@@ -567,6 +577,24 @@ function zoomCanvas(event: WheelEvent) {
 const offscreen = useOffscreen(node, skeletonElement, () => !!(node.selected || node.dragging || topVisible.value || bottomVisible.value || documentTarget.value));
 provide("nodeVisible", offscreen.visible);
 provide("nodeInViewport", offscreen.inView);
+// 节点根组件位于骨架外层，无法通过 inject 读到 nodeVisible；经全局 WeakMap 按原始节点对象共享同一可见性状态。
+const nodeVisibleMapKey = Symbol.for("toonflow.nodeVisibleMap");
+const visibleHost = globalThis as typeof globalThis & { [nodeVisibleMapKey]?: WeakMap<object, Ref<boolean>> };
+const visibleMap = visibleHost[nodeVisibleMapKey] ??= new WeakMap();
+const rawNode = toRaw(node);
+const sharedVisible = visibleMap.get(rawNode);
+if (sharedVisible) {
+  watch(offscreen.visible, value => { sharedVisible.value = value; }, { immediate: true, flush: "sync" });
+  onScopeDispose(() => {
+    sharedVisible.value = false;
+    if (visibleMap.get(rawNode) === sharedVisible) visibleMap.delete(rawNode);
+  });
+} else {
+  visibleMap.set(rawNode, offscreen.visible);
+  onScopeDispose(() => {
+    if (visibleMap.get(rawNode) === offscreen.visible) visibleMap.delete(rawNode);
+  });
+}
 const slotsHiddenByInteraction = ref(false);
 // ACT: 多选只操作节点；未选中的节点仍可通过 v-model 主动打开槽位。
 const slotsVisible = computed(() => !slotsHiddenByInteraction.value && (!node.selected || getSelectedNodes.value.length <= 1));

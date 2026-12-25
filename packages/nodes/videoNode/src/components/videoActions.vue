@@ -81,7 +81,8 @@ import videoFilmstrip from "./videoFilmstrip.vue";
 import videoPlayer from "./videoPlayer.vue";
 import { useNode, useVueFlow, type Node } from "@vue-flow/core";
 import { ElButton, ElDialog, ElMessage, ElProgress } from "element-plus";
-import { useNodeFiles, useNodeFfmpeg, useNodeEvent, type WorkspaceFiles, type NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
+import { calcDefaultMediaWidth, defaultVideoRatio, mediaChrome, parseAspectRatio, titleBarHeight, useNodeFiles, useNodeFfmpeg, useNodeEvent, type WorkspaceFiles, type NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
+import { savedMediaSize } from "@toonflow/node-shared/mediaThumbnail";
 import { showNodeError } from "@toonflow/node-shared/showNodeError";
 import { getPlatformName } from "@toonflow/node-shared/groupNodeModels";
 import { runMediaJob } from "@toonflow/node-shared/mediaModelJob";
@@ -182,20 +183,42 @@ async function createVideoChild(retake = false) {
   try {
     if (!nodeTypes?.value?.[type]) throw new Error(retake ? "请先启用视频生成节点插件" : "请先启用逐帧拉片节点插件");
     if (findNode(node.id) !== node) throw new Error("原视频节点已变化，请重新操作");
-    const width = Math.max(240, node.dimensions.width || 320);
+    const saved = retake ? savedMediaSize(node.data, source) : undefined;
+    const rawRatio = typeof (node.data as { ratio?: unknown }).ratio === "string" ? (node.data as { ratio: string }).ratio : undefined;
+    const retakeAspect = saved ? saved.width / saved.height : parseAspectRatio(rawRatio) || parseAspectRatio(defaultVideoRatio);
+    const width = retake ? calcDefaultMediaWidth(retakeAspect) : Math.max(240, node.dimensions.width || 320);
+    const height = retake ? (width - mediaChrome) / retakeAspect + mediaChrome + titleBarHeight : 320;
+    const retakeRatio = saved
+      ? ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"].sort(
+          (left, right) => Math.abs(Math.log(parseAspectRatio(left) / retakeAspect)) - Math.abs(Math.log(parseAspectRatio(right) / retakeAspect))
+        )[0]!
+      : parseAspectRatio(rawRatio) > 0 ? rawRatio : undefined;
     const x = node.computedPosition.x + (node.dimensions.width || 320) + 80;
     let y = node.computedPosition.y;
     for (const other of [...getNodes.value].sort((left, right) => left.computedPosition.y - right.computedPosition.y)) {
       const position = other.computedPosition;
       if (position.x < x + width && position.x + (other.dimensions.width || 320) > x
-        && position.y < y + 320 && position.y + (other.dimensions.height || 300) > y) {
+        && position.y < y + height && position.y + (other.dimensions.height || 300) > y) {
         y = position.y + (other.dimensions.height || 300) + 40;
       }
     }
     await batchHistory(async () => {
       try {
         // 组内视频使用绝对坐标，新拉片节点直接放到画布，不继承父组的相对位置。
-        addNodes({ id: nodeId, type, position: { x, y }, data: { label: `${node.data.label || "视频"} · ${label}`, ...(retake && { retake: true, duration: 4 }) } });
+        addNodes({
+          id: nodeId,
+          type,
+          position: { x, y },
+          data: {
+            label: `${node.data.label || "视频"} · ${label}`,
+            ...(retake && {
+              retake: true,
+              duration: 4,
+              ...(retakeRatio && { ratio: retakeRatio }),
+              ...(saved && { mediaSize: { url: source, width: saved.width, height: saved.height } }),
+            }),
+          },
+        });
         await nextTick();
         if (getCanvas?.()?.id !== canvasId || findNode(node.id) !== node || props.file?.url !== source
           || !nodeTypes?.value?.[type] || !findNode(nodeId)) throw new Error("画布或视频已变化，请重新操作");
@@ -213,7 +236,7 @@ async function createVideoChild(retake = false) {
     await nextTick();
     if (findNode(nodeId) !== created || getCanvas?.()?.id !== canvasId) return;
     if (!await fitView({ nodes: [nodeId], padding: 0.4, maxZoom: 1, duration: 200 })) {
-      await setCenter(x + width / 2, y + 160, { zoom: 1, duration: 200 });
+      await setCenter(x + width / 2, y + height / 2, { zoom: 1, duration: 200 });
     }
   } catch (error) {
     showNodeError(error, `创建${label}节点失败`);

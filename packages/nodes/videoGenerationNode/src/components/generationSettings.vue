@@ -48,7 +48,7 @@
 import { computed, ref } from "vue";
 import { ElButton, ElPopover, ElSelect, ElOption, ElSwitch } from "element-plus";
 import { IconChevronDown, IconChevronUp } from "@tabler/icons-vue";
-import type { NodeMediaModel } from "@toonflow/nodes-scaffold/runtime";
+import { parseAspectRatio, type NodeMediaModel } from "@toonflow/nodes-scaffold/runtime";
 import modelForm from "@toonflow/node-shared/modelForm";
 
 // 片段重拍的时长由选区决定、比例跟随原视频，不提供这两项选择。
@@ -75,10 +75,9 @@ function resolutionsFor(value: number | undefined) {
   return [...new Set(mappings.value.filter(item => value !== undefined && item.duration.includes(value)).flatMap(item => item.resolution))];
 }
 
-function ratioStyle(value: string) {
-  const [width, height] = value.split(":").map(Number);
-  const aspect = width / height;
-  if (!Number.isFinite(aspect) || aspect <= 0) return { display: "none" };
+function ratioStyle(value?: string | null) {
+  const aspect = parseAspectRatio(value);
+  if (!aspect) return { display: "none" };
   return { width: `${16 * Math.min(aspect, 1)}px`, height: `${16 * Math.min(1 / aspect, 1)}px` };
 }
 </script>

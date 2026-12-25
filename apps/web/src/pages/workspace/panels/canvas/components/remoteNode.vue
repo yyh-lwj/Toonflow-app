@@ -1,9 +1,9 @@
 <template>
   <!-- ACT: 插件脚本还没到时只放一个静态占位：打开画布时所有节点都会先经过这一步，用完整骨架等于每个节点挂载两遍，
        几百个转圈动画还会各占一个合成层。占位不带端口，连线等节点挂载后出现。 -->
-  <div v-if="loading" class="remoteNodeLoading" role="status" :aria-label="`${node.data.label || node.type} 加载中`">
+  <div v-if="loading" class="remoteNodeLoading" :style="loadingSize ? { width: `${loadingSize.width}px` } : undefined" role="status" :aria-label="`${node.data.label || node.type} 加载中`">
     <span class="loadingLabel">{{ node.data.label || node.type }}</span>
-    <div class="el-card is-never-shadow loadingCard">加载中...</div>
+    <div class="el-card is-never-shadow loadingCard" :style="loadingSize ? { height: `${loadingSize.height}px`, minHeight: 0 } : undefined">加载中...</div>
   </div>
   <nodeSkeleton v-else-if="preparing" loading :label="node.data.label || node.type" :handles="node.data.handles" :outputs="node.data.outputs" />
   <!-- ACT: 不转发 Vue Flow 的节点属性：插件根组件不声明 props、通过 useNode 读取节点；转发时每次包装组件渲染都传入新的 events 等对象，插件整棵树会跟着重渲。 -->
@@ -22,21 +22,81 @@
 </template>
 
 <script setup lang="ts">
-import { inject, onErrorCaptured, onScopeDispose, ref, shallowRef, watch, type Component } from "vue";
+import { computed, inject, onErrorCaptured, onScopeDispose, ref, shallowRef, watch, type Component } from "vue";
 import { useNode, useVueFlow } from "@vue-flow/core";
 import { ElButton, ElCard } from "element-plus";
 import { IconRefresh, IconTrash } from "@tabler/icons-vue";
-import { nodeSkeleton, type NodeData } from "@toonflow/nodes-scaffold/runtime";
+import { calcDefaultMediaWidth, calcMinMediaWidth, defaultImageRatio, defaultVideoRatio, getRatioOverrideAspect, isRatioFollowActual, isRatioOverrideActive, mediaChrome, nodeSkeleton, parseAspectRatio, resolveGenerationAspect, type NodeData } from "@toonflow/nodes-scaffold/runtime";
+import { savedMediaSize } from "@toonflow/node-shared/mediaThumbnail";
 import { nodeMounts } from "../useDeferredNodes";
 
 defineOptions({ inheritAttrs: false });
 const props = defineProps<{ component?: Component | string; error?: string; loading?: boolean }>();
 const { node } = useNode<NodeData>();
-const { removeNodes } = useVueFlow();
+const { findNode, getEdges, removeNodes } = useVueFlow();
 const reload = inject<((type: string) => Promise<void>)>("reloadRemoteNode");
 const runtimeError = ref("");
 const reloading = ref(false);
 const preparing = shallowRef<Promise<void>>();
+// 仅对四类媒体/生成节点按已存 mediaSize（匹配当前 URL）→ data.ratio → 默认比例估算占位尺寸，其余节点保持 220×100。
+const loadingSize = computed(() => {
+  const isImage = node.type === "remote-imageNode" || node.type === "remote-imageGenerationNode";
+  const isVideo = node.type === "remote-videoNode" || node.type === "remote-videoGenerationNode";
+  if (!isImage && !isVideo) return;
+  const isGeneration = node.type === "remote-imageGenerationNode" || node.type === "remote-videoGenerationNode";
+  const data = node.data as {
+    retake?: boolean;
+    ratio?: unknown;
+    ratioOverride?: unknown;
+    inpaint?: { guide?: unknown };
+    outputs?: { image?: { dataType?: string; value?: { url?: unknown } }; video?: { dataType?: string; value?: { url?: unknown } } };
+  };
+  const outputUrl = isImage
+    ? (data.outputs?.image?.dataType === "IMAGE" ? data.outputs.image.value?.url : undefined)
+    : (data.outputs?.video?.dataType === "VIDEO" ? data.outputs.video.value?.url : undefined);
+  const mediaUrl = typeof outputUrl === "string" ? outputUrl
+    : (node.type === "remote-imageGenerationNode" && typeof data.inpaint?.guide === "string" ? data.inpaint.guide : undefined);
+  const isRetake = node.type === "remote-videoGenerationNode" && data.retake === true;
+  let savedSize = savedMediaSize(data, mediaUrl);
+  let sourceAspect = 0;
+  if (isRetake) {
+    const videoSources = getEdges.value.flatMap(edge => {
+      if (edge.target !== node.id) return [];
+      const sourceNode = findNode(edge.source);
+      const outputs = (sourceNode?.data as { outputs?: Record<string, { dataType?: string; value?: { url?: unknown } } | undefined> } | undefined)?.outputs;
+      const output = outputs?.[edge.sourceHandle || ""];
+      return output?.dataType === "VIDEO" && typeof output.value?.url === "string"
+        ? [{ url: output.value.url, data: sourceNode?.data }]
+        : [];
+    });
+    const retakeSource = videoSources.length === 1 ? videoSources[0] : undefined;
+    const sourceSize = retakeSource ? (savedMediaSize(data, retakeSource.url) ?? savedMediaSize(retakeSource.data, retakeSource.url)) : undefined;
+    if (sourceSize) sourceAspect = sourceSize.width / sourceSize.height;
+    if (!savedSize && sourceSize) savedSize = sourceSize;
+  }
+  const actualAspect = savedSize ? savedSize.width / savedSize.height : 0;
+  const fallbackAspect = parseAspectRatio(isImage ? defaultImageRatio : defaultVideoRatio);
+  const selectedRatio = isGeneration && typeof data.ratio === "string" ? data.ratio : undefined;
+  const aspect = isRetake
+    ? (actualAspect || sourceAspect || parseAspectRatio(selectedRatio) || fallbackAspect)
+    : isGeneration
+      ? resolveGenerationAspect({
+          selectedRatio,
+          actualAspect,
+          fallbackAspect,
+          preferSelected: isRatioOverrideActive(data.ratioOverride, mediaUrl, selectedRatio),
+          preferActual: isRatioFollowActual(data.ratioOverride, mediaUrl, selectedRatio),
+          // 读取非标准比例局部重画生成后锁定的引导图比例，保证重载占位与挂载后一致。
+          lockedAspect: getRatioOverrideAspect(data.ratioOverride, mediaUrl, selectedRatio),
+        })
+      : (actualAspect || fallbackAspect);
+  if (!aspect) return;
+  const style = typeof node.style === "function" ? undefined : node.style;
+  const savedWidth = Number.parseFloat(String(style?.width));
+  const minWidth = calcMinMediaWidth(aspect);
+  const width = Number.isFinite(savedWidth) && savedWidth > 0 ? Math.max(minWidth, savedWidth) : calcDefaultMediaWidth(aspect);
+  return { width, height: (width - mediaChrome) / aspect + mediaChrome };
+});
 nodeMounts.set(node, {
   get ready() { return !!props.component && !props.loading && !preparing.value && !props.error && !runtimeError.value; },
   get pending() { return preparing.value; },

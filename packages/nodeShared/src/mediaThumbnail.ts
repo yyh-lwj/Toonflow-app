@@ -1,4 +1,4 @@
-import { computed, inject, onScopeDispose, readonly, ref, shallowRef, toValue, watch, type MaybeRefOrGetter, type Ref } from "vue";
+import { computed, inject, onScopeDispose, readonly, ref, shallowRef, toRaw, toValue, watch, type MaybeRefOrGetter, type Ref } from "vue";
 import { useNode } from "@vue-flow/core";
 import { useNodeFiles, useNodePreviewReady, useZoomLevel, type NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
 import { thumbnailKind, thumbnailSizes } from "./mediaTypes";
@@ -6,9 +6,28 @@ import { thumbnailKind, thumbnailSizes } from "./mediaTypes";
 // 视口附近的缩略图合计最多这么多像素（每张按 16:9 估算），约合 256MB 的解码位图。
 const thumbnailPixelBudget = 64_000_000;
 
-/** 节点是否在视口附近（由节点骨架提供）。视口外的节点不换缩略图档位，也不为放大读取原文件，缩放时的开销只和看得见的节点有关。 */
+const nodeVisibleMapKey = Symbol.for("toonflow.nodeVisibleMap");
+function getNodeVisibleMap() {
+  const host = globalThis as typeof globalThis & { [nodeVisibleMapKey]?: WeakMap<object, Ref<boolean>> };
+  return host[nodeVisibleMapKey] ??= new WeakMap();
+}
+
+/** 节点是否在视口附近（由节点骨架提供；节点根组件在骨架外调用时经节点引用共享同一状态）。视口外的节点不换缩略图档位，也不为放大读取原文件，缩放时的开销只和看得见的节点有关。 */
 export function useNodeVisible() {
-  return inject<Ref<boolean>>("nodeVisible", ref(true));
+  const provided = inject<Ref<boolean> | undefined>("nodeVisible", undefined);
+  if (provided) return provided;
+  try {
+    const rawNode = toRaw(useNode().node);
+    const map = getNodeVisibleMap();
+    let visible = map.get(rawNode);
+    if (!visible) {
+      visible = shallowRef(false);
+      map.set(rawNode, visible);
+    }
+    return visible;
+  } catch {
+    return ref(true);
+  }
 }
 
 /** 节点有没有露在视口里（不留余量）：和 useNodeVisible 不同，选中、拖动中的节点移出视口后同样为 false。 */
@@ -69,8 +88,8 @@ export function useMediaThumbnail(file: MaybeRefOrGetter<NodeMediaValue | undefi
       current = false;
       if (image.value !== loading) loading.src = "";
     });
-    loading.decode().then(() => { if (current) image.value = loading; }, () => {
-      if (!current) return;
+    loading.decode().then(() => { if (current && toValue(file)?.url === path) image.value = loading; }, () => {
+      if (!current || toValue(file)?.url !== path) return;
       image.value = undefined;
       failed.value = path;
     });
@@ -101,9 +120,9 @@ export function useMediaSize(file: MaybeRefOrGetter<NodeMediaValue | undefined>)
   const ready = useNodePreviewReady();
   const querying = ref(false);
   const size = computed(() => savedMediaSize(node.data, toValue(file)?.url));
-  function remember(width: number, height: number) {
+  function remember(width: number, height: number, expectedPath?: string) {
     const path = toValue(file)?.url;
-    if (!path || !(width > 0) || !(height > 0) || (size.value?.width === width && size.value.height === height)) return;
+    if (!path || (expectedPath !== undefined && expectedPath !== path) || !(width > 0) || !(height > 0) || (size.value?.width === width && size.value.height === height)) return;
     (node.data as { mediaSize?: unknown }).mediaSize = { url: path, width, height };
   }
   watch([() => toValue(file)?.url, ready, () => !!size.value], ([path, visible, known], _previous, onCleanup) => {
@@ -115,11 +134,10 @@ export function useMediaSize(file: MaybeRefOrGetter<NodeMediaValue | undefined>)
     let current = true;
     onCleanup(() => { current = false; });
     querying.value = true;
-    query.then(result => { if (current) remember(result.width, result.height); }, () => {}).finally(() => { if (current) querying.value = false; });
+    query.then(result => { if (current && toValue(file)?.url === path) remember(result.width, result.height, path); }, () => {}).finally(() => { if (current) querying.value = false; });
   }, { immediate: true });
-  // 换文件后尺寸还不知道时沿用上一个比例，节点不会先缩回默认大小。
-  const aspect = ref(0);
-  watch(size, value => { if (value) aspect.value = value.width / value.height; }, { immediate: true, flush: "sync" });
+  // 只接受与当前 URL 匹配的实际尺寸；未知期间返回 0，交由调用方保持所选比例或兜底比例。
+  const aspect = computed(() => size.value ? size.value.width / size.value.height : 0);
   return {
     resolution: computed(() => size.value ? `${size.value.width}x${size.value.height}` : ""),
     aspect,
@@ -128,10 +146,13 @@ export function useMediaSize(file: MaybeRefOrGetter<NodeMediaValue | undefined>)
   };
 }
 
-/** 节点记住的当前文件的像素尺寸（见 useMediaSize），记的不是这个文件或没有记时为 undefined。 */
+/** 节点记住的当前文件的像素尺寸（见 useMediaSize），记的不是这个文件、非有限正数或没有记时为 undefined。 */
 export function savedMediaSize(data: unknown, path: string | undefined) {
   const saved = (data as { mediaSize?: { url?: unknown; width?: unknown; height?: unknown } }).mediaSize;
-  return path && saved?.url === path && typeof saved.width === "number" && typeof saved.height === "number" && saved.width > 0 && saved.height > 0
+  if (!path || saved?.url !== path || typeof saved.width !== "number" || typeof saved.height !== "number") return undefined;
+  if (!Number.isFinite(saved.width) || !Number.isFinite(saved.height) || saved.width <= 0 || saved.height <= 0) return undefined;
+  const aspect = saved.width / saved.height;
+  return Number.isFinite(aspect) && aspect > 0 && Number.isFinite(1 / aspect)
     ? { width: saved.width, height: saved.height } : undefined;
 }
 

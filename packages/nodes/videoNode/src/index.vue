@@ -7,7 +7,7 @@
     topWidth="max-content"
     :downloadUrl="!exporting && outputFile ? previewUrl : ''"
     :downloadName="outputFile?.url.split(/[\\/]/).at(-1)"
-    :mediaAspect="previewFile ? videoAspect : 0"
+    :mediaAspect="effectiveAspect"
     @fullscreen="player?.enterFullscreen()">
     <template #topActions>
       <el-button :icon="IconCameraAi" text :disabled="!outputFile || uploading || exporting || actions?.processing || actions?.creatingAnalysis" @click.stop="actions?.createRetake()">片段重拍</el-button>
@@ -76,12 +76,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, provide, ref, watch } from "vue";
+import { computed, provide, ref, watch } from "vue";
 import mediaNodePreview from "@toonflow/node-shared/mediaNodePreview";
 import { useMediaSize, useNodeVisible } from "@toonflow/node-shared/mediaThumbnail";
 import { IconVideo, IconUpload, IconLibraryPhoto, IconReplace, IconMusic, IconLayersSubtract, IconScissors, IconMovie, IconCameraAi, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward } from "@tabler/icons-vue";
 import { ElButton, ElMessage, ElProgress, ElDropdown, ElDropdownMenu, ElDropdownItem } from "element-plus";
-import { nodeSkeleton, nodeTools, useNode, z, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
+import { defaultVideoRatio, nodeSkeleton, nodeTools, parseAspectRatio, useNode, z, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 import videoPlayer from "./components/videoPlayer.vue";
 import videoActions from "./components/videoActions.vue";
 import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
@@ -93,7 +93,7 @@ defineOptions({
   icon: IconVideo,
   handles: [{ id: "video", type: "source", dataType: "VIDEO", label: "视频输出" }] satisfies NodeHandle[],
 });
-const { node, nodeProps, outputs, nodeEvent, files, updateNodeInternals } = useNode({
+const { node, nodeProps, outputs, nodeEvent, files } = useNode({
   label: "视频",
 });
 // 媒体工具等共享组件不依赖节点插件，其中播放视频用的播放器由节点提供。
@@ -119,32 +119,43 @@ const previewUrl = files.useFileUrl(
 // 节点记住视频的像素尺寸：打开画布时不加载视频就按最终大小排版，标题显示分辨率；进入视口附近且短暂停留后再向服务端查询，不阻塞首屏。
 const visible = useNodeVisible();
 const { resolution, aspect: videoAspect, unknown: sizeUnknown, remember: rememberSize } = useMediaSize(previewFile);
+function srcMatchesPath(address: string, path: string) {
+  try {
+    const parsed = new URL(address, document.baseURI);
+    if (parsed.pathname === "/api/workspaces/files/read") {
+      const queryPath = parsed.searchParams.get("path");
+      return queryPath === null || queryPath === path;
+    }
+  } catch { /* 非工作区读取地址由调用方生命周期保证 */ }
+  return true;
+}
 function readVideoSize(event: Event) {
   const video = event.target;
+  const path = previewFile.value?.url;
   // 兼容预览转码会把奇数尺寸 pad 成偶数，仅原文件元数据允许写入 mediaSize。
-  if (exporting.value || !previewUrl.value || player.value?.previewSrc !== previewUrl.value || !(video instanceof HTMLVideoElement) || !video.videoWidth || !video.videoHeight) return;
+  if (exporting.value || !previewUrl.value || !path || player.value?.previewSrc !== previewUrl.value || !(video instanceof HTMLVideoElement) || !video.videoWidth || !video.videoHeight) return;
+  if (!srcMatchesPath(previewUrl.value, path)) return;
   const expected = new URL(previewUrl.value, document.baseURI).href;
   if (video.currentSrc && video.currentSrc !== expected && video.currentSrc !== previewUrl.value) return;
-  rememberSize(video.videoWidth, video.videoHeight);
+  rememberSize(video.videoWidth, video.videoHeight, path);
 }
 watch([() => previewFile.value?.url, sizeUnknown, visible], ([path, unknown, shown], _previous, onCleanup) => {
   if (!path || !unknown || !shown) return;
   let current = true;
   const timer = window.setTimeout(() => {
+    if (!current || previewFile.value?.url !== path) return;
     let query: Promise<{ width: number; height: number }> | undefined;
     try { query = files.getWorkspaceFiles().imageSize?.(path); } catch { return; }
     if (!query) return;
-    void query.then(size => { if (current) rememberSize(size.width, size.height); }, () => {});
+    void query.then(size => { if (current && previewFile.value?.url === path) rememberSize(size.width, size.height, path); }, () => {});
   }, 150);
   onCleanup(() => {
     current = false;
     window.clearTimeout(timer);
   });
 }, { immediate: true });
-watch(videoAspect, async () => {
-  await nextTick();
-  updateNodeInternals();
-});
+const fallbackVideoAspect = parseAspectRatio(defaultVideoRatio);
+const effectiveAspect = computed(() => (previewFile.value ? videoAspect.value : 0) || fallbackVideoAspect);
 
 nodeEvent.on("save", (reason) => {
   if (uploading.value) throw new Error("视频处理中，请完成后再切换或刷新节点");

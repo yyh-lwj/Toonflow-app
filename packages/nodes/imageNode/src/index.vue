@@ -10,7 +10,7 @@
     :downloadUrl="outputFile ? previewUrl : ''"
     :downloadName="outputFile?.url.split(/[\\/]/).at(-1)"
     @fullscreen="previewVisible = true"
-    :mediaAspect="previewFile ? imageAspect : 0">
+    :mediaAspect="effectiveAspect">
     <template v-if="editor?.mode" #top><div ref="paintToolbar" /></template>
     <template #topActions>
       <el-button v-if="comparison" :icon="IconColumns2" text @click.stop="compareVisible = true">对比原图</el-button>
@@ -89,11 +89,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import mediaNodePreview from "@toonflow/node-shared/mediaNodePreview";
 import { IconColumns2, IconPhoto, IconUpload, IconLibraryPhoto, IconReplace, IconLayoutGrid, IconBrush, IconPencil, IconSun, IconCameraRotate, IconPanoramaHorizontal, IconChevronDown } from "@tabler/icons-vue";
 import { ElButton, ElImageViewer, ElMessage } from "element-plus";
-import { nodeSkeleton, nodeTools, useNode, z, type NodeHandle, type NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
+import { defaultImageRatio, nodeSkeleton, nodeTools, parseAspectRatio, useNode, z, type NodeHandle, type NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
 import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
 import { useMediaSize } from "@toonflow/node-shared/mediaThumbnail";
 import mediaToolMenu from "@toonflow/node-shared/mediaToolMenu";
@@ -118,7 +118,7 @@ defineOptions({
     { id: "image", type: "source", dataType: "IMAGE", label: "图片输出" },
   ] satisfies NodeHandle[],
 });
-const { node, nodeProps, outputs, nodeEvent, files, updateNodeInternals } = useNode({
+const { node, nodeProps, outputs, nodeEvent, files } = useNode({
   label: "图片",
 });
 const { task, preview } = useMediaToolResult(node.id, "image");
@@ -155,10 +155,8 @@ watch(outputFile, () => { compareVisible.value = false; });
 const previewFile = computed(() => outputFile.value ?? preview.value);
 // 节点记住图片的像素尺寸：打开画布时不读原图就按最终大小排版，标题显示分辨率。
 const { resolution, aspect: imageAspect, unknown: sizeUnknown, remember: rememberSize } = useMediaSize(previewFile);
-watch(imageAspect, async () => {
-  await nextTick();
-  updateNodeInternals();
-});
+const fallbackImageAspect = parseAspectRatio(defaultImageRatio);
+const effectiveAspect = computed(() => (previewFile.value ? imageAspect.value : 0) || fallbackImageAspect);
 const imageFormat = computed(() => previewFile.value && fallbackImageFormat(previewFile.value.url, previewFile.value.mimeType));
 const previewUrl = files.useFileUrl(
   previewFile,

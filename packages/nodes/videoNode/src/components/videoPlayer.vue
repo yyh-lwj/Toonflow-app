@@ -78,6 +78,7 @@ import { computed, inject, onBeforeUnmount, ref, useSlots, watch, type Component
 import { useNode, useVueFlow } from "@vue-flow/core";
 import { ElButton, ElDropdown, ElDropdownMenu, ElDropdownItem, ElMessage, ElPopover, ElSlider } from "element-plus";
 import { IconPlayerPlay, IconPlayerPause, IconVolume, IconVolumeOff, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward, IconMaximize } from "@tabler/icons-vue";
+import { calcDefaultMediaWidth, mediaChrome, titleBarHeight } from "@toonflow/nodes-scaffold/runtime";
 import { useNodeFiles } from "@toonflow/nodes-scaffold/workspaceFiles";
 import type { NodeMediaValue } from "@toonflow/nodes-scaffold/values";
 import { useMediaPreview } from "@toonflow/node-shared/mediaPreview";
@@ -369,7 +370,7 @@ if (!readOnly && thumbnail && files) {
           if (retryCount >= posterRetryDelays.length) { retryExhausted = true; return; }
           schedule();
         } catch {
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || file?.url !== path) return;
           retryCount++;
           if (retryCount >= posterRetryDelays.length) { retryExhausted = true; return; }
           schedule();
@@ -391,14 +392,15 @@ function posterPending() {
 if (thumbnail && files) watch([thumbnail.missing, ready], async ([, loaded]) => {
   const source = video.value;
   const path = file?.url;
-  if (!loaded || !source || !path || !posterPending()) return;
+  const capturedSrc = src;
+  if (!loaded || !source || !path || !capturedSrc || !posterPending()) return;
   savedPoster = path;
   try {
     const scale = Math.min(1, videoPosterSize / Math.max(source.videoWidth, source.videoHeight));
     const blob = await capturePoster(source, Math.max(1, Math.round(source.videoWidth * scale)), Math.max(1, Math.round(source.videoHeight * scale)));
-    if (!blob || file?.url !== path) return;
+    if (!blob || !active.value || file?.url !== path || src !== capturedSrc || video.value !== source) return;
     await files.getWorkspaceFiles().write(thumbnailPath(path, videoPosterSize), blob);
-    thumbnail.reload();
+    if (file?.url === path && src === capturedSrc) thumbnail.reload();
   } catch (error) {
     // 封面只用于画布缩小时的显示；保存失败（只读、空间已满）时继续正常播放。
     console.warn("视频封面保存失败", error);
@@ -407,7 +409,7 @@ if (thumbnail && files) watch([thumbnail.missing, ready], async ([, loaded]) => 
 
 watch(() => getCanvas?.()?.id, () => captureController?.abort(), { flush: "sync" });
 watch(() => readOnly, value => { if (value) captureController?.abort(); }, { flush: "sync" });
-watch(() => src, () => {
+watch([() => src, () => file?.url], () => {
   if (!readOnly && active.value) deactivate();
   resumeTime = undefined;
   savedPoster = "";
@@ -736,12 +738,23 @@ async function captureFrame(command: "current" | "first" | "last") {
     if (findNode(node.id) !== node || !nodeTypes?.value?.["remote-imageNode"]) throw new Error("画布节点已变化，请重新截帧");
     const x = node.computedPosition.x + node.dimensions.width + 40;
     let y = node.computedPosition.y;
-    const width = 240 * canvas.width / canvas.height + 18;
+    const aspect = canvas.width / canvas.height;
+    const width = calcDefaultMediaWidth(aspect);
+    const height = (width - mediaChrome) / aspect + mediaChrome + titleBarHeight;
     for (const other of [...getNodes.value].sort((a, b) => a.computedPosition.y - b.computedPosition.y)) {
       const position = other.computedPosition;
-      if (position.x < x + width && position.x + other.dimensions.width > x && position.y < y + 300 && position.y + other.dimensions.height > y) y = position.y + other.dimensions.height + 24;
+      if (position.x < x + width && position.x + other.dimensions.width > x && position.y < y + height && position.y + other.dimensions.height > y) y = position.y + other.dimensions.height + 24;
     }
-    addNodes({ id, type: "remote-imageNode", position: { x, y }, data: { label: name, outputs: { image: { dataType: "IMAGE", value: { url: path, mimeType: "image/png" } } } } });
+    addNodes({
+      id,
+      type: "remote-imageNode",
+      position: { x, y },
+      data: {
+        label: name,
+        mediaSize: { url: path, width: canvas.width, height: canvas.height },
+        outputs: { image: { dataType: "IMAGE", value: { url: path, mimeType: "image/png" } } },
+      },
+    });
     committed = true;
     ElMessage.success("已截取为图片节点");
   } catch (error) {
@@ -776,6 +789,7 @@ async function captureFrame(command: "current" | "first" | "last") {
   }
   &.placeholderCover {
     min-height: 144px;
+    .nodeSkeleton.resized & { min-height: 0; }
   }
 
   &:active { cursor: grabbing; }

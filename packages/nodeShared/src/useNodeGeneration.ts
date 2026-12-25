@@ -3,8 +3,10 @@ import { useNode, useVueFlow } from "@vue-flow/core";
 import { nodeTools, z } from "@toonflow/nodes-scaffold/nodeTools";
 import { useNodeCollab, useNodePersistence, type NodePersistenceContext } from "@toonflow/nodes-scaffold/nodeDocument";
 import { findNodeModel, type NodeAudioRequest, type NodeImageRequest, type NodeMediaModel, type NodeMediaPrice, type NodeMediaPriceRequest, type NodeMediaResult, type NodeMediaTaskStatus, type NodeVideoRequest, type useNodeAi } from "@toonflow/nodes-scaffold/nodeAi";
+import { nextGenerationRatioOverride } from "@toonflow/nodes-scaffold/runtime";
 import type { NodeOutputs } from "@toonflow/nodes-scaffold/values";
 import { getNodeProviderLabel } from "./groupNodeModels";
+import { savedMediaSize } from "./mediaThumbnail";
 import { showNodeError } from "./showNodeError";
 import { sumMediaPrices, type useMediaPrice } from "./useMediaPrice";
 
@@ -313,6 +315,26 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
       for (const task of tasks) checkTask(task, context);
       const result = applied[0];
       if (!result || result.mediaType !== tasks[0]!.mediaType) throw new Error("生成任务未返回对应的媒体结果");
+      // 恢复完成的图片/视频结果与节点内 setOutputImage/setOutputVideo 保持一致：非重拍节点保留引导图或替换素材的比例锁，其余清除残留覆盖。
+      if (result.mediaType === "image" || result.mediaType === "video") {
+        const data = node.data as { retake?: boolean; inpaint?: { guide?: unknown }; ratio?: unknown; ratioOverride?: unknown };
+        const currentUrl = result.mediaType === "image"
+          ? (outputs.value.image?.dataType === "IMAGE"
+              ? outputs.value.image.value?.url
+              : (typeof data.inpaint?.guide === "string" ? data.inpaint.guide : undefined))
+          : (outputs.value.video?.dataType === "VIDEO" ? outputs.value.video.value?.url : undefined);
+        const currentSize = currentUrl ? savedMediaSize(data, currentUrl) : undefined;
+        const nextOverride = !data.retake
+          ? nextGenerationRatioOverride({
+              data,
+              currentUrl,
+              currentAspect: currentSize ? currentSize.width / currentSize.height : 0,
+              nextUrl: result.path,
+            })
+          : undefined;
+        if (nextOverride) data.ratioOverride = nextOverride;
+        else if (Object.hasOwn(data, "ratioOverride")) delete data.ratioOverride;
+      }
       if (result.mediaType === "image") outputs.value.image = { dataType: "IMAGE", value: { url: result.path, mimeType: result.mimeType } };
       else if (result.mediaType === "video") outputs.value.video = { dataType: "VIDEO", value: { url: result.path, mimeType: result.mimeType } };
       else outputs.value.audio = { dataType: "AUDIO", value: { url: result.path, mimeType: result.mimeType } };

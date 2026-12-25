@@ -644,7 +644,7 @@ flow.onNodesChange(changes => {
   flow.applyNodeChanges(rest);
 });
 flow.onEdgesChange(changes => flow.applyEdgeChanges(changes));
-const deferredNodes = useDeferredNodes(flow, () => canvasDragging);
+const deferredNodes = useDeferredNodes(flow, () => canvasDragging, ids => canvasHistory.syncBaseline(ids));
 const mediaResults = useMediaToolResults(flow);
 const persistentNodes = computed<GraphNode[]>((previous) => {
   const nodes = flow.nodes.value.filter(mediaResults.isPersistent);
@@ -1055,6 +1055,9 @@ const collab = useCanvasCollab({
   rebase: (...change) => { savedText = undefined; savedTextVersion++; canvasHistory.rebase(...change); },
   save: scheduleCanvasSave, reconnect: reconnectCanvas,
 });
+provide("canvasSnapshotApplying", () => collab.isApplying() || canvasHistory.isApplying());
+// 单独暴露历史恢复状态，使节点仅在撤销/重做结束时重新校验模型参数，不在协作同步接收后回写。
+provide("canvasHistoryApplying", () => canvasHistory.isApplying());
 const canDeleteSelection = computed(() => props.active && !props.settingsVisible && canvasReady.value
   && flow.getSelectedNodes.value.some(node => node.deletable !== false));
 provide("canvas", getCanvasContext);
@@ -1711,10 +1714,40 @@ watch(
         if (deferDuringDrag(true, false)) return;
         if (changed()) scheduleCanvasSave();
       }, { flush: "post" });
+      const readHistoryState = () => {
+        const data = element.data as {
+          label?: unknown; model?: unknown; size?: unknown; duration?: unknown; resolution?: unknown;
+          ratio?: unknown; generateAudio?: unknown; mode?: unknown; other?: unknown;
+          ratioOverride?: { url?: unknown; ratio?: unknown; followActual?: unknown; aspect?: unknown };
+          inpaint?: { guide?: unknown };
+          outputs?: { image?: { dataType?: string; value?: { url?: unknown } }; video?: { dataType?: string; value?: { url?: unknown } } };
+        } | undefined;
+        const mediaUrl = data?.outputs?.image?.dataType === "IMAGE" && typeof data.outputs.image.value?.url === "string"
+          ? data.outputs.image.value.url
+          : data?.outputs?.video?.dataType === "VIDEO" && typeof data.outputs.video.value?.url === "string"
+            ? data.outputs.video.value.url
+            : typeof data?.inpaint?.guide === "string" ? data.inpaint.guide : "";
+        const metaKey = JSON.stringify([data?.label, data?.model, data?.size, data?.duration, data?.resolution, data?.ratio, data?.generateAudio, data?.mode, data?.other]);
+        const overrideKey = JSON.stringify([data?.ratioOverride?.url, data?.ratioOverride?.ratio, data?.ratioOverride?.followActual, data?.ratioOverride?.aspect]);
+        return { mediaUrl, metaKey, overrideKey };
+      };
+      let previousHistory = isNode(element) ? readHistoryState() : undefined;
       const stopName = isNode(element)
         ? watch(
-            () => element.data?.label,
             () => {
+              const state = readHistoryState();
+              return [state.mediaUrl, state.metaKey, state.overrideKey] as const;
+            },
+            ([mediaUrl, metaKey, overrideKey]) => {
+              const previous = previousHistory;
+              previousHistory = { mediaUrl, metaKey, overrideKey };
+              if (!previous || canvasHistory.isApplying()) return;
+              // 仅因生成或替换媒体切换了输出 URL（模型/比例/参数未变）时，刷新当前快照比例锁基线而不新增撤销步骤。
+              if (mediaUrl !== previous.mediaUrl && metaKey === previous.metaKey) {
+                if (!collab.isApplying() && !deferredNodes.mounting.has(element.id)) canvasHistory.syncMediaOverride(element.id);
+                return;
+              }
+              if (metaKey === previous.metaKey && overrideKey === previous.overrideKey) return;
               if (deferDuringDrag(false, true)) return;
               if (changed()) canvasHistory.record();
             },

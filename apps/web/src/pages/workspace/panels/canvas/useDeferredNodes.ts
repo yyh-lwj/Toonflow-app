@@ -44,7 +44,7 @@ export async function mountRemoteNode(flow: ReturnType<typeof useVueFlow>, node?
  * ACT: 每批的数量按上一批的脚本用时调到约 40 毫秒，随后一帧的排版和测量没有算进去；页面一直不空闲时最多 0.5 秒挂一批。
  * 每批另有一笔和节点总数成正比的开销（Vue Flow 检查节点是否都量过尺寸、整理按钮判断能否整理等），批太小总用时反而成倍增加。
  */
-export function useDeferredNodes(flow: ReturnType<typeof useVueFlow>, isDragging: () => boolean = () => false) {
+export function useDeferredNodes(flow: ReturnType<typeof useVueFlow>, isDragging: () => boolean = () => false, onMounted?: (ids: string[]) => void) {
   const pending = new Map<string, () => void>();
   // 正在挂载的节点：节点挂载时会写入自己的数据（如补上默认输出），这不算修改，自动保存和撤销记录据此跳过。
   const mounting = new Set<string>();
@@ -81,7 +81,10 @@ export function useDeferredNodes(flow: ReturnType<typeof useVueFlow>, isDragging
       pending.delete(id);
       mounting.add(id);
     }
-    return nextTick().finally(() => { for (const id of ready) mounting.delete(id); });
+    return nextTick().finally(() => {
+      for (const id of ready) mounting.delete(id);
+      onMounted?.(ready);
+    });
   }
 
   // 每批挂离视口中心最近的节点，画布移动后跟着新的视口走。

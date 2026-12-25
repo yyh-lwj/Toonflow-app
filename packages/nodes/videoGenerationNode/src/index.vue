@@ -10,7 +10,7 @@
     :downloadName="outputFile?.url.split(/[\\/]/).at(-1)"
     @fullscreen="player?.enterFullscreen()"
     :bottomWidth="660"
-    :mediaAspect="displayFile ? videoAspect : 0">
+    :mediaAspect="effectiveAspect">
     <template #titleActions>
       <el-button v-if="logPath" :icon="IconInfoCircle" text title="生成信息" aria-label="生成信息" @click.stop="openGenerationInfo" />
     </template>
@@ -20,7 +20,7 @@
       <el-button :icon="IconLayersSubtract" text :disabled="!outputFile || generating || deleting || uploading || actions?.processing" @click.stop="actions?.open('separate')">分离音视频</el-button>
       <el-button :icon="IconScissors" text :disabled="!outputFile || generating || deleting || uploading || actions?.processing" @click.stop="actions?.open('trim')">截取片段</el-button>
       <el-button :icon="IconMovie" text :loading="actions?.creatingAnalysis" :disabled="!outputFile || generating || deleting || uploading || actions?.processing || actions?.creatingAnalysis" @click.stop="actions?.createFrameAnalysis()">逐帧拉片</el-button>
-      <mediaHistory mediaType="video" :current="outputFile" :disabled="actions?.processing || generating || deleting || uploading" @select="outputs.video = { dataType: 'VIDEO', value: $event }" />
+      <mediaHistory mediaType="video" :current="outputFile" :disabled="actions?.processing || generating || deleting || uploading" @select="value => setOutputVideo(value, false, true)" />
       <el-button :icon="IconReplace" :loading="uploading" :disabled="actions?.processing || generating || deleting" text title="替换视频" aria-label="替换视频" @click.stop="toolMenu?.replaceSource('替换视频')">替换视频</el-button>
       <mediaToolMenu ref="toolMenu" :tools="actions?.tools ?? []" :source="outputFile" sourceKind="video" :importSource="setVideoFile" :disabled="generating || deleting || uploading || actions?.processing || actions?.creatingAnalysis || player?.capturing" @select="actions?.openTool($event)" />
     </template>
@@ -123,7 +123,7 @@
             <generationSettings
               v-model:duration="data.duration"
               v-model:resolution="data.resolution"
-              v-model:ratio="data.ratio"
+              :ratio="data.ratio"
               v-model:mode="data.mode"
               v-model:generateAudio="data.generateAudio"
               v-model:other="data.other"
@@ -133,7 +133,7 @@
               :disabled="generating || deleting || !selectedModel"
               @update:duration="rememberSettings"
               @update:resolution="rememberSettings"
-              @update:ratio="rememberSettings"
+              @update:ratio="onRatioChange"
               @update:generateAudio="rememberSettings"
               @update:other="rememberSettings" />
             <div v-if="pendingApply" class="generationActions">
@@ -169,7 +169,7 @@ import { useMediaPreview } from "@toonflow/node-shared/mediaPreview";
 import { computed, inject, nextTick, onMounted, onScopeDispose, provide, ref, shallowRef, watch } from "vue";
 import { ElButton, ElCard, ElOption, ElOptionGroup, ElDropdown, ElDropdownMenu, ElDropdownItem } from "element-plus";
 import { IconCameraAi, IconInfoCircle, IconSparkles, IconArrowUp, IconPlayerStopFilled, IconPlayerPlay, IconPlayerPause, IconTrash, IconReplace, IconMusic, IconLayersSubtract, IconScissors, IconMovie, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward, IconMagnet, IconMagnetOff } from "@tabler/icons-vue";
-import { findNodeModel, getNodeModelIdentity, getNodeModelKey, nodeSkeleton, nodeTools, useNode, useNodeModelSelection, z, type NodeMediaModel, type NodeMediaResult, type NodeVideoRequest, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
+import { defaultVideoRatio, findNodeModel, getNodeModelIdentity, getNodeModelKey, getRatioOverrideAspect, isRatioFollowActual, nextGenerationRatioOverride, nodeSkeleton, nodeTools, parseAspectRatio, resizeMediaNodeForAspect, resolveGenerationAspect, syncRatioOverride, useNode, useNodeModelSelection, z, type NodeMediaModel, type NodeMediaResult, type NodeMediaValue, type NodeVideoRequest, type NodeHandle, type RatioOverride } from "@toonflow/nodes-scaffold/runtime";
 import { getPlatformName, groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
 import { getVideoRatios } from "@toonflow/providers";
 import modelLabel from "@toonflow/node-shared/modelLabel";
@@ -204,7 +204,7 @@ defineOptions({
     { id: "video", type: "source", dataType: "VIDEO", label: "视频输出" },
   ] satisfies NodeHandle[],
 });
-const { id, node, nodeProps, nodeEvent, outputs, files, ai, ffmpeg, updateNodeInternals } = useNode({
+const { id, node, nodeProps, nodeEvent, outputs, files, ai, ffmpeg } = useNode({
   label: "视频生成",
   onModelsChanged: () => void refreshProviderModels(),
 });
@@ -215,7 +215,9 @@ type RetakeClip = { id: string; start: number; length: number; prompt: string; p
 // duration 为提交时四舍五入后的整秒时长，拼接时据此拉伸回选区时长；旧任务没有该字段则不拉伸。
 type RetakeRecovery = { source: string; start: number; end: number; duration?: number };
 const isRetakeTime = (tag: PromptModel[number][number]) => tag.type === "Custom" && tag.html.startsWith('<span class="retakeTime">');
-const data = computed(() => node.data as { retake?: boolean; sceneSnap?: boolean; retakeClipId?: string; noRetakeClips?: boolean; otherClips?: RetakeClip[]; retakePromptInitialized?: boolean; clipStart?: number; clipLength?: number; prompt: string; promptModel: PromptModel; model: string; duration?: number; resolution: string; ratio: string; mode: string; generateAudio: boolean; other: Record<string, unknown> });
+const data = computed(() => node.data as { retake?: boolean; sceneSnap?: boolean; retakeClipId?: string; noRetakeClips?: boolean; otherClips?: RetakeClip[]; retakePromptInitialized?: boolean; clipStart?: number; clipLength?: number; prompt: string; promptModel: PromptModel; model: string; duration?: number; resolution: string; ratio: string; ratioOverride?: RatioOverride; mode: string; generateAudio: boolean; other: Record<string, unknown> });
+const isApplyingSnapshot = inject<() => boolean>("canvasSnapshotApplying", () => false);
+const isApplyingHistory = inject<() => boolean>("canvasHistoryApplying", () => false);
 if (data.value.retake) {
   data.value.retakeClipId ??= crypto.randomUUID();
   // 旧节点用 duration 记录当前片段长度；现在片段精确到 0.1 秒，duration 只表示提交给模型的时长。
@@ -256,9 +258,21 @@ const trackUrl = trackPreview.src;
 const sourceDuration = ref(0);
 const sourceAspect = ref(0);
 watch(sourceUrl, () => { sourceDuration.value = 0; sourceAspect.value = 0; }, { flush: "sync" });
+function srcMatchesPath(address: string, path: string) {
+  try {
+    const parsed = new URL(address, document.baseURI);
+    if (parsed.pathname === "/api/workspaces/files/read") {
+      const queryPath = parsed.searchParams.get("path");
+      return queryPath === null || queryPath === path;
+    }
+  } catch { /* 非工作区读取地址由调用方生命周期保证 */ }
+  return true;
+}
 function readSourceDuration(event: Event) {
   const video = event.currentTarget as HTMLVideoElement;
-  if (!trackPreview.handleLoaded(event)) return;
+  const path = sourceFile.value?.url;
+  if (!path || !trackPreview.handleLoaded(event) || sourceFile.value?.url !== path) return;
+  if (!srcMatchesPath(sourceUrl.value, path)) return;
   if (Number.isFinite(video.duration)) sourceDuration.value = video.duration;
   if (video.videoWidth && video.videoHeight) sourceAspect.value = video.videoWidth / video.videoHeight;
 }
@@ -523,8 +537,9 @@ let modelsRequest: Promise<void> | undefined;
 let modelsRefreshPending = false;
 const selectedModel = useNodeModelSelection(models, computed({ get: () => data.value.model, set: value => { data.value.model = value; } }));
 const ratioOptions = computed(() => getVideoRatios(selectedModel.value?.durationResolutionMap, data.value.duration, data.value.resolution));
-useModelForm(data, selectedModel);
-const modelMemory = useModelMemory("video", data, ["duration", "resolution", "ratio", "generateAudio"]);
+useModelForm(data, selectedModel, { shouldSkip: isApplyingSnapshot, shouldNormalize: isApplyingHistory });
+let modelMemoryPending = false;
+const modelMemory = useModelMemory("video", data, ["duration", "resolution", "ratio", "generateAudio"], { shouldSkip: isApplyingSnapshot });
 const selectedMode = computed(() => selectedModel.value?.mode?.find((item) => JSON.stringify(item) === data.value.mode) as NodeVideoRequest["mode"]);
 const frameMode = computed(() => ["startEndRequired", "endFrameOptional", "startFrameOptional"].includes(String(selectedMode.value)));
 const mediaCounts = computed(() => ({
@@ -591,26 +606,46 @@ function getOutputSettings(choice: NodeMediaModel, duration?: number) {
   return { resolution, ratio };
 }
 
-// ACT: 引用改变时只替换不适用的模式；普通媒体优先作为参考，避免自动变成首尾帧。
-watch([selectedModel, matchingModes, () => data.value.mode], ([choice, matches]) => {
-  if (!choice || matches.some((item) => JSON.stringify(item) === data.value.mode)) return;
+// ACT: 引用改变时只替换不适用的模式；普通媒体优先作为参考，避免自动变成首尾帧；撤销/重做与协作同步期间跳过归一化。
+function normalizeMode(choice = selectedModel.value, matches = matchingModes.value) {
+  if (!choice || isApplyingSnapshot() || matches.some((item) => JSON.stringify(item) === data.value.mode)) return;
   const modes = choice.mode ?? [];
   const mode = matches.find(Array.isArray) ?? matches.find((item) => item === "singleImage")
     ?? matches.find((item) => item === "endFrameOptional") ?? matches[0]
     ?? modes.find((item) => JSON.stringify(item) === data.value.mode) ?? modes.find(Array.isArray) ?? modes[0];
   data.value.mode = mode === undefined ? "" : JSON.stringify(mode);
-}, { flush: "sync" });
+}
+watch([selectedModel, matchingModes, () => data.value.mode], ([choice, matches]) => normalizeMode(choice, matches), { flush: "sync" });
+let configuring = false;
 // ACT: 参数在节点内归一化，未选中、未挂载底部设置时也可由 Agent 直接生成。
-watch([selectedModel, () => data.value.duration, () => data.value.resolution, () => data.value.ratio, clipLength, sourceAspect], ([choice]) => {
-  if (!choice) return;
+function normalizeOutputSettings(choice = selectedModel.value) {
+  if (!choice || isApplyingSnapshot()) return;
   const durations = getDurations(choice);
   // 重拍的时长跟随当前片段，只用来筛选可选的分辨率和比例。
   if (data.value.retake) data.value.duration = requestDuration(clipLength.value, choice) ?? durations[0];
   else if (!durations.includes(data.value.duration!)) data.value.duration = durations[0];
   const { resolution, ratio } = getOutputSettings(choice, data.value.duration);
   data.value.resolution = resolution;
-  data.value.ratio = ratio;
+  if (data.value.ratio !== ratio) {
+    if (configuring || data.value.retake) data.value.ratio = ratio;
+    // 模型能力自动回退比例时保留现有替换素材的比例锁，仅同步 ratio 字段。
+    else applyRatioChange(ratio, false, true);
+  }
   if (choice.audio !== "optional") data.value.generateAudio = choice.audio === true;
+}
+watch([selectedModel, () => data.value.duration, () => data.value.resolution, () => data.value.ratio, clipLength, sourceAspect], ([choice]) => normalizeOutputSettings(choice), { flush: "sync" });
+watch(isApplyingSnapshot, (skip, wasSkip) => {
+  if (!wasSkip || skip) return;
+  if (modelMemoryPending && modelsLoaded.value) {
+    modelMemoryPending = false;
+    modelMemoryPending = !applyModelMemoryFallback();
+  }
+}, { flush: "sync" });
+// 仅在撤销/重做结束后重新校验 mode 与输出参数，避免协作接收远端快照后按本机能力改写并回发。
+watch(isApplyingHistory, (skip, wasSkip) => {
+  if (!wasSkip || skip) return;
+  normalizeMode();
+  normalizeOutputSettings();
 }, { flush: "sync" });
 const modelGroups = computed(() => groupNodeModels(models.value));
 function getGenerationPrompt(prompt: string, references = refList.value) {
@@ -760,27 +795,88 @@ watch(clipPlaying, (playing, _previous, onCleanup) => {
 });
 const displayUrl = computed(() => previewMode.value === "result" ? previewUrl.value || sourceUrl.value : sourceUrl.value);
 const displayFile = computed(() => previewMode.value === "result" && outputFile.value ? outputFile.value : sourceFile.value);
+// 普通生成节点外框尺寸始终读取 outputFile（重拍节点仅在片段预览时读取原片），避免挂载初期 previewUrl 未就绪导致横向/锁定比例短暂跳变。
+const sizeFile = computed(() => data.value.retake
+  ? (previewMode.value === "clip" ? sourceFile.value : (outputFile.value ?? sourceFile.value))
+  : outputFile.value);
 // 节点记住正在显示的视频的像素尺寸：打开画布时不加载视频就按最终大小排版，标题显示分辨率；进入视口附近且短暂停留后再向服务端查询，不阻塞首屏。
 const visible = useNodeVisible();
-const { resolution, aspect: videoAspect, unknown: sizeUnknown, remember: rememberSize } = useMediaSize(displayFile);
-watch([() => displayFile.value?.url, sizeUnknown, visible], ([path, unknown, shown], _previous, onCleanup) => {
+const { resolution, aspect: videoAspect, unknown: sizeUnknown, remember: rememberSize } = useMediaSize(sizeFile);
+watch([() => sizeFile.value?.url, sizeUnknown, visible], ([path, unknown, shown], _previous, onCleanup) => {
   if (!path || !unknown || !shown) return;
   let current = true;
   const timer = window.setTimeout(() => {
+    if (!current || sizeFile.value?.url !== path) return;
     let query: Promise<{ width: number; height: number }> | undefined;
     try { query = files.getWorkspaceFiles().imageSize?.(path); } catch { return; }
     if (!query) return;
-    void query.then(size => { if (current) rememberSize(size.width, size.height); }, () => {});
+    void query.then(size => { if (current && sizeFile.value?.url === path) rememberSize(size.width, size.height, path); }, () => {});
   }, 150);
   onCleanup(() => {
     current = false;
     window.clearTimeout(timer);
   });
 }, { immediate: true });
-watch(videoAspect, async () => {
-  await nextTick();
-  updateNodeInternals();
+const defaultVideoAspect = parseAspectRatio(defaultVideoRatio);
+const ratioFollowActual = computed(() => !data.value.retake && isRatioFollowActual(data.value.ratioOverride, sizeFile.value?.url, data.value.ratio));
+const lockedAspect = computed(() => !data.value.retake ? getRatioOverrideAspect(data.value.ratioOverride, sizeFile.value?.url, data.value.ratio) : 0);
+const effectiveAspect = computed(() => {
+  const actualAspect = sizeFile.value ? videoAspect.value : 0;
+  // 重拍片段需拼回原视频，优先沿用结果或原视频比例。
+  if (data.value.retake) return actualAspect || sourceAspect.value || parseAspectRatio(data.value.ratio) || defaultVideoAspect;
+  return resolveGenerationAspect({
+    selectedRatio: data.value.ratio,
+    actualAspect,
+    fallbackAspect: defaultVideoAspect,
+    preferActual: ratioFollowActual.value,
+    lockedAspect: lockedAspect.value,
+  });
 });
+function setRatioOverride(ratio = data.value.ratio) {
+  const url = sizeFile.value?.url;
+  if (url && !data.value.retake && parseAspectRatio(ratio) > 0) data.value.ratioOverride = { url, ratio };
+  else if (data.value.ratioOverride) delete data.value.ratioOverride;
+}
+function clearRatioOverride() {
+  if (data.value.ratioOverride) delete data.value.ratioOverride;
+}
+function setOutputVideo(
+  value: NodeMediaValue,
+  followActual = false,
+  preserveFrameAspect = false,
+  previousUrl = sizeFile.value?.url,
+  previousAspect = videoAspect.value
+) {
+  if (followActual && !data.value.retake) data.value.ratioOverride = { url: value.url, ratio: data.value.ratio, followActual: true };
+  else if (preserveFrameAspect && !data.value.retake) {
+    // 生成或切换历史视频时不改 data.ratio，将替换素材锁定的外框比例绑定到新输出 URL，避免外框跳变。
+    const nextOverride = nextGenerationRatioOverride({
+      data: data.value,
+      currentUrl: previousUrl,
+      currentAspect: previousAspect,
+      nextUrl: value.url,
+    });
+    if (nextOverride) data.value.ratioOverride = nextOverride;
+    else clearRatioOverride();
+  } else clearRatioOverride();
+  outputs.value.video = { dataType: "VIDEO", value };
+}
+function applyRatioChange(ratio: string, remember = false, preserveLock = false) {
+  const previousAspect = effectiveAspect.value;
+  const previousRatio = data.value.ratio;
+  data.value.ratio = ratio;
+  if (!data.value.retake) {
+    if (preserveLock) {
+      const synced = syncRatioOverride(data.value.ratioOverride, previousRatio, ratio);
+      if (synced) data.value.ratioOverride = synced;
+    } else if (sizeFile.value) setRatioOverride(ratio);
+    resizeMediaNodeForAspect(node, previousAspect, effectiveAspect.value);
+  }
+  if (remember) rememberSettings();
+}
+function onRatioChange(ratio: string) {
+  applyRatioChange(ratio, true);
+}
 const playRange = computed(() => previewMode.value === "clip" && clipReady.value ? { start: clipStart.value, end: clipEnd.value } : undefined);
 let pendingPreview: { time: number; play: boolean } | undefined;
 watch([sourceUrl, previewUrl], () => { pendingPreview = undefined; previewMode.value = previewUrl.value ? "result" : "full"; }, { immediate: true });
@@ -854,14 +950,28 @@ async function setVideoFile(file: File, canCommit?: () => boolean): Promise<stri
       await workspace.remove(url);
       return;
     }
-    // ACT: 保留历史输出文件，避免破坏撤销记录和复制节点的引用。
-    outputs.value.video = { dataType: "VIDEO", value: { url, mimeType } };
+    // ACT: 保留历史输出文件，避免破坏撤销记录和复制节点的引用；用户主动替换素材时外框跟随新视频实际比例。
+    setOutputVideo({ url, mimeType }, true);
     return url;
   } catch (error) {
     showNodeError(error, "视频替换失败");
   } finally {
     uploading.value = false;
   }
+}
+
+function applyModelMemoryFallback() {
+  const platform = !!getPlatformName();
+  if (!platform && data.value.retake) {
+    if (data.value.model && findNodeModel(models.value, data.value.model)) return true;
+    // 重拍会提交截取的视频，优先在支持视频参考的模型中恢复偏好，其余模型仍按实际素材校验。
+    let preferred = models.value.filter(item => getMatchingModes(item, { image: 0, video: 1, audio: 0 }).length);
+    if (!preferred.length) preferred = models.value.filter(item => getMatchingModes(item, { image: 1, video: 0, audio: 0 }).length);
+    if (!preferred.length) preferred = models.value;
+    return modelMemory.apply(preferred, preferred[0]);
+  }
+  if (!data.value.model) return modelMemory.apply(models.value, modelGroups.value[0]?.models[0]);
+  return true;
 }
 
 function loadModels() {
@@ -885,14 +995,7 @@ function loadModels() {
         && (!item.durationResolutionMap?.some(row => row.duration.length) || getDurations(item).length > 0);
     });
     modelsLoaded.value = true;
-    if (!platform && data.value.retake) {
-      if (data.value.model && findNodeModel(models.value, data.value.model)) return;
-      // 重拍会提交截取的视频，优先在支持视频参考的模型中恢复偏好，其余模型仍按实际素材校验。
-      let preferred = models.value.filter(item => getMatchingModes(item, { image: 0, video: 1, audio: 0 }).length);
-      if (!preferred.length) preferred = models.value.filter(item => getMatchingModes(item, { image: 1, video: 0, audio: 0 }).length);
-      if (!preferred.length) preferred = models.value;
-      modelMemory.apply(preferred, preferred[0]);
-    } else if (!data.value.model) modelMemory.apply(models.value, modelGroups.value[0]?.models[0]);
+    modelMemoryPending = !applyModelMemoryFallback();
   }).finally(() => {
     modelsLoading.value = false;
     modelsRequest = undefined;
@@ -942,6 +1045,9 @@ async function startGeneration() {
   if (choice.mode?.length && !matchingModes.value.length) throw new Error("当前模型没有适合这些参考素材的生成模式，请更换模型或调整引用");
   const controller = new AbortController();
   const retake = data.value.retake ? { source: sourceFile.value!.url, clips: trackClips.value.map(clip => ({ start: clip.start, end: clip.start + clip.length })) } : undefined;
+  // 提交时捕获当前媒体与生效外框比例，完成时据此锁到新输出，避免替换视频后再生成尺寸跳变。
+  const submittedUrl = sizeFile.value?.url;
+  const submittedAspect = effectiveAspect.value;
   generationController = controller;
   // ACT: 工具立即返回；任务身份先保存，卸载只停止等待，重新打开后复查。
   generation = generationState.run(async directory => {
@@ -949,7 +1055,7 @@ async function startGeneration() {
       const [result] = await generationState.generate("video", { ...inputs[0]!, directory }, controller.signal);
       controller.signal.throwIfAborted();
       if (!result) throw new Error("供应商未返回视频");
-      outputs.value.video = { dataType: "VIDEO", value: { url: result.path, mimeType: result.mimeType } };
+      setOutputVideo({ url: result.path, mimeType: result.mimeType }, false, true, submittedUrl, submittedAspect);
       return;
     }
     // 每个片段截取后单独提交；全部完成后再替换回原片对应区间。
@@ -978,7 +1084,7 @@ async function startGeneration() {
     const results = await generationState.generateBatch("video", items, controller.signal);
     const [result] = await applyRetake(directory, results, items.map(item => item.recoveryData), controller.signal);
     controller.signal.throwIfAborted();
-    outputs.value.video = { dataType: "VIDEO", value: { url: result!.path, mimeType: result!.mimeType } };
+    setOutputVideo({ url: result!.path, mimeType: result!.mimeType });
   })
     .catch((error) => showNodeError(error, "视频生成失败"))
     .finally(() => {
@@ -1026,15 +1132,19 @@ nodeEvent.on("delete", async () => {
 
 function readDisplayDuration(event: Event) {
   const video = event.target;
-  if (!(video instanceof HTMLVideoElement) || !displayUrl.value) return;
+  const path = displayFile.value?.url;
+  const sourcePath = sourceFile.value?.url;
+  if (!(video instanceof HTMLVideoElement) || !displayUrl.value || !path) return;
   // 兼容预览转码会把奇数尺寸 pad 成偶数，仅原文件元数据允许写入 mediaSize。
-  if (player.value?.previewSrc === displayUrl.value && video.videoWidth && video.videoHeight) {
+  if (player.value?.previewSrc === displayUrl.value && video.videoWidth && video.videoHeight && srcMatchesPath(displayUrl.value, path)) {
     const expected = new URL(displayUrl.value, document.baseURI).href;
-    if (!video.currentSrc || video.currentSrc === expected || video.currentSrc === displayUrl.value) {
-      rememberSize(video.videoWidth, video.videoHeight);
+    if ((!video.currentSrc || video.currentSrc === expected || video.currentSrc === displayUrl.value) && displayFile.value?.url === path) {
+      rememberSize(video.videoWidth, video.videoHeight, path);
     }
   }
-  if (sourceUrl.value && displayUrl.value === sourceUrl.value && Number.isFinite(video.duration)) sourceDuration.value = video.duration;
+  if (sourceUrl.value && sourcePath && displayUrl.value === sourceUrl.value && sourceFile.value?.url === sourcePath && srcMatchesPath(sourceUrl.value, sourcePath) && Number.isFinite(video.duration)) {
+    sourceDuration.value = video.duration;
+  }
 }
 
 function getConfig() {
@@ -1101,13 +1211,27 @@ nodeTools.register({
     if (args.mode !== undefined && !getMatchingModes(choice).some((item) => JSON.stringify(item) === JSON.stringify(args.mode))) throw new Error("所选模式不受当前模型支持或不适用于当前引用，请根据模型能力及已连接素材选择");
     if (args.generateAudio !== undefined && choice.audio !== "optional" && args.generateAudio !== (choice.audio === true)) throw new Error("当前模型不支持切换声音，请查看 getConfig 返回的 audio 能力");
     const other = getModelFormValues(choice, choice === selectedModel.value ? data.value.other : {}, args.other);
-    data.value.model = getNodeModelKey(choice);
-    data.value.duration = duration;
-    data.value.resolution = resolution;
-    data.value.ratio = ratio;
-    if (args.mode !== undefined) data.value.mode = JSON.stringify(args.mode);
-    if (args.generateAudio !== undefined) data.value.generateAudio = args.generateAudio;
-    data.value.other = other;
+    const previousAspect = effectiveAspect.value;
+    const previousRatio = data.value.ratio;
+    configuring = true;
+    try {
+      data.value.model = getNodeModelKey(choice);
+      data.value.duration = duration;
+      data.value.resolution = resolution;
+      data.value.ratio = ratio;
+      if (args.mode !== undefined) data.value.mode = JSON.stringify(args.mode);
+      if (args.generateAudio !== undefined) data.value.generateAudio = args.generateAudio;
+      data.value.other = other;
+    } finally {
+      configuring = false;
+    }
+    if (!data.value.retake && (args.ratio !== undefined || data.value.ratio !== previousRatio)) {
+      if (args.ratio === undefined) {
+        const synced = syncRatioOverride(data.value.ratioOverride, previousRatio, data.value.ratio);
+        if (synced) data.value.ratioOverride = synced;
+      } else if (sizeFile.value) setRatioOverride(data.value.ratio);
+      resizeMediaNodeForAspect(node, previousAspect, effectiveAspect.value);
+    }
     return getConfig();
   },
 });

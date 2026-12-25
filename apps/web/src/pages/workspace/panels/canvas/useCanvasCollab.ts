@@ -1,4 +1,4 @@
-import { inject, onScopeDispose, provide, watch } from "vue";
+import { inject, onScopeDispose, provide, ref, watch } from "vue";
 import { throttle } from "lodash-es";
 import { isNode, type Edge, type Node, type useVueFlow } from "@vue-flow/core";
 import type { NodeCollabContext } from "@toonflow/nodes-scaffold/nodeDocument";
@@ -47,7 +47,13 @@ function assign(target: Record<string, unknown>, source: Record<string, unknown>
     if (key === "__proto__") continue;
     const current = target[key];
     if (runtimeFields?.has(key) || selfSerialized(current)) continue;
-    if (isPlain(value) && isPlain(current)) assign(current, value);
+    if (isPlain(value) && isPlain(current)) {
+      // 媒体引用、尺寸与比例覆盖更换文件时整体替换，避免监听器看到新 url 混着旧 mimeType 或旧尺寸的中间态。
+      if ((key === "value" || key === "mediaSize" || key === "ratioOverride")
+        && typeof value.url === "string" && typeof current.url === "string" && value.url !== current.url) {
+        target[key] = value;
+      } else assign(current, value);
+    }
     else if (JSON.stringify(current) !== JSON.stringify(value)) target[key] = value;
   }
 }
@@ -76,6 +82,7 @@ export function useCanvasCollab(options: CollabOptions) {
   const unsynced = new Set<string>();
   let awaiting: ReturnType<typeof setTimeout> | undefined;
   let syncing: Promise<void> | undefined;
+  const applying = ref(0);
   const online = () => !!room?.client.value && room.peers.size > 0;
   // 节点存在画布 JSON 之外的内容（如文本正文）单独收发，由节点自己保存和应用。
   const nodeListeners = new Map<string, Set<(payload: unknown) => void>>();
@@ -164,32 +171,37 @@ export function useCanvasCollab(options: CollabOptions) {
   }
 
   function apply(change: Change) {
-    const addedNodes = change.nodes.filter(node => {
-      const live = flow.findNode(node.id);
-      if (live && isPersistent(live)) assign(live as unknown as Record<string, unknown>, node as unknown as Record<string, unknown>, nodeRuntimeFields);
-      return !live;
-    });
-    if (addedNodes.length) flow.addNodes(addedNodes);
-    const addedEdges = change.edges.filter(edge => {
-      const live = flow.findEdge(edge.id);
-      if (live && isPersistent(live)) assign(live as unknown as Record<string, unknown>, edge as unknown as Record<string, unknown>, edgeRuntimeFields);
-      return !live;
-    });
-    if (addedEdges.length) flow.addEdges(addedEdges);
-    const removedNodes = change.removedNodes.filter(id => flow.findNode(id));
-    const nodeIds = new Set(removedNodes);
-    const edgeIds = new Set(change.removedEdges);
-    // 节点与相连连线的删除可能分两条消息到达；随节点一起删除的连线同样记为他人的修改，不当作本人删除去保存和记入撤销。
-    const removedEdges = flow.edges.value.filter(edge => edgeIds.has(edge.id)
-      || isPersistent(edge) && (nodeIds.has(edge.source) || nodeIds.has(edge.target))).map(edge => edge.id);
-    for (const id of removedEdges) removedEcho.add(`e${id}`);
-    for (const id of removedNodes) removedEcho.add(`n${id}`);
-    if (removedEdges.length) flow.removeEdges(removedEdges);
-    if (removedNodes.length) flow.removeNodes(removedNodes);
-    const nodes = change.nodes.flatMap(node => flow.findNode(node.id) ?? []);
-    const edges = change.edges.flatMap(edge => flow.findEdge(edge.id) ?? []);
-    for (const element of [...nodes, ...edges]) echo.set(keyOf(element), serialize(element));
-    options.rebase(nodes, edges, removedNodes, removedEdges);
+    applying.value++;
+    try {
+      const addedNodes = change.nodes.filter(node => {
+        const live = flow.findNode(node.id);
+        if (live && isPersistent(live)) assign(live as unknown as Record<string, unknown>, node as unknown as Record<string, unknown>, nodeRuntimeFields);
+        return !live;
+      });
+      if (addedNodes.length) flow.addNodes(addedNodes);
+      const addedEdges = change.edges.filter(edge => {
+        const live = flow.findEdge(edge.id);
+        if (live && isPersistent(live)) assign(live as unknown as Record<string, unknown>, edge as unknown as Record<string, unknown>, edgeRuntimeFields);
+        return !live;
+      });
+      if (addedEdges.length) flow.addEdges(addedEdges);
+      const removedNodes = change.removedNodes.filter(id => flow.findNode(id));
+      const nodeIds = new Set(removedNodes);
+      const edgeIds = new Set(change.removedEdges);
+      // 节点与相连连线的删除可能分两条消息到达；随节点一起删除的连线同样记为他人的修改，不当作本人删除去保存和记入撤销。
+      const removedEdges = flow.edges.value.filter(edge => edgeIds.has(edge.id)
+        || isPersistent(edge) && (nodeIds.has(edge.source) || nodeIds.has(edge.target))).map(edge => edge.id);
+      for (const id of removedEdges) removedEcho.add(`e${id}`);
+      for (const id of removedNodes) removedEcho.add(`n${id}`);
+      if (removedEdges.length) flow.removeEdges(removedEdges);
+      if (removedNodes.length) flow.removeNodes(removedNodes);
+      const nodes = change.nodes.flatMap(node => flow.findNode(node.id) ?? []);
+      const edges = change.edges.flatMap(edge => flow.findEdge(edge.id) ?? []);
+      for (const element of [...nodes, ...edges]) echo.set(keyOf(element), serialize(element));
+      options.rebase(nodes, edges, removedNodes, removedEdges);
+    } finally {
+      applying.value--;
+    }
   }
 
   function indexElements({ nodes, edges }: CanvasElements) {
@@ -330,5 +342,5 @@ export function useCanvasCollab(options: CollabOptions) {
     clearTimeout(awaiting);
     broadcast.flush();
   });
-  return { room, changed, added: changed, removed, merge, restoreChanges, saved: () => unsaved.clear() };
+  return { room, changed, added: changed, removed, merge, restoreChanges, saved: () => unsaved.clear(), isApplying: () => applying.value > 0 };
 }

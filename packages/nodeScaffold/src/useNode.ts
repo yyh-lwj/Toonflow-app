@@ -24,7 +24,7 @@ export type NodeOptions<T extends NodeOutputs = NodeOutputs> = {
 const pendingInternals = new Map<(ids: string[]) => void, Set<string>>();
 
 // ACT: 媒体加载完成各在独立任务中触发测量，逐个同步测量会让每次都强制整页布局；同一画布的请求合并到下一帧统一测量。
-function scheduleNodeInternals(update: (ids: string[]) => void, id: string) {
+export function scheduleNodeInternals(update: (ids: string[]) => void, id: string) {
   const ids = pendingInternals.get(update);
   if (ids) return void ids.add(id);
   pendingInternals.set(update, new Set([id]));

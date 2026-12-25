@@ -67,32 +67,41 @@ export function useNodeFiles() {
   function useFileUrl(file: MaybeRefOrGetter<NodeMediaValue | undefined>, onError: (error: unknown) => void) {
     const fileUrl = ref("");
     const previewReady = useNodePreviewReady();
-    watch([() => toValue(file), previewReady], async ([value, ready], _previous, onCleanup) => {
-      let cancelled = false;
-      let url = "";
-      let shared: ReturnType<NonNullable<WorkspaceFiles["acquireUrl"]>> | undefined;
-      onCleanup(() => {
-        cancelled = true;
-        shared?.release();
-        if (url) URL.revokeObjectURL(url);
-      });
-      fileUrl.value = "";
-      if (!value || !ready) return;
-      try {
-        const files = getWorkspaceFiles();
-        shared = files.acquireUrl?.(value.url, value.mimeType);
-        if (shared) {
-          const sharedUrl = await shared.url;
-          if (!cancelled) fileUrl.value = sharedUrl;
-          return;
+    watch(
+      () => {
+        const value = toValue(file);
+        return [value?.url ?? "", value?.mimeType ?? "", previewReady.value] as const;
+      },
+      async ([path, mimeType, ready], _previous, onCleanup) => {
+        let cancelled = false;
+        let url = "";
+        let shared: ReturnType<NonNullable<WorkspaceFiles["acquireUrl"]>> | undefined;
+        onCleanup(() => {
+          cancelled = true;
+          shared?.release();
+          if (url) URL.revokeObjectURL(url);
+        });
+        fileUrl.value = "";
+        if (!path || !ready) return;
+        try {
+          const files = getWorkspaceFiles();
+          shared = files.acquireUrl?.(path, mimeType);
+          if (shared) {
+            const sharedUrl = await shared.url;
+            const current = toValue(file);
+            if (!cancelled && current?.url === path && current?.mimeType === mimeType) fileUrl.value = sharedUrl;
+            return;
+          }
+          const content = await files.read(path);
+          const current = toValue(file);
+          if (cancelled || current?.url !== path || current?.mimeType !== mimeType) return;
+          fileUrl.value = url = URL.createObjectURL(new Blob([content], { type: mimeType }));
+        } catch (error) {
+          if (!cancelled) onError(error);
         }
-        const content = await files.read(value.url);
-        if (cancelled) return;
-        fileUrl.value = url = URL.createObjectURL(new Blob([content], { type: value.mimeType }));
-      } catch (error) {
-        if (!cancelled) onError(error);
-      }
-    }, { immediate: true });
+      },
+      { immediate: true, flush: "sync" }
+    );
     return fileUrl;
   }
 

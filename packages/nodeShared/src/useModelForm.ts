@@ -1,13 +1,17 @@
 import { computed, watch, type Ref } from "vue";
 import formCreate, { type Rule } from "@form-create/element-ui";
-import { findNodeModel, getNodeModelKey, useNodeModelMemory, type NodeMediaModel } from "@toonflow/nodes-scaffold/runtime";
+import { findNodeModel, getNodeModelKey, syncRatioOverride, useNodeModelMemory, type NodeMediaModel } from "@toonflow/nodes-scaffold/runtime";
 
-export function useModelForm(data: Ref<{ model: string; other: Record<string, unknown> }>, model: Ref<NodeMediaModel | undefined>) {
+export function useModelForm(
+  data: Ref<{ model: string; other: Record<string, unknown> }>,
+  model: Ref<NodeMediaModel | undefined>,
+  options?: { shouldSkip?: () => boolean; shouldNormalize?: () => boolean }
+) {
   let previousModel = data.value.model;
 
-  watch([() => data.value.model, model], ([modelKey, selectedModel]) => {
+  function syncForm(modelKey = data.value.model, selectedModel = model.value, preserveOther = false) {
     const sameModel = selectedModel && findNodeModel([selectedModel], previousModel);
-    const values = modelKey === previousModel || sameModel ? data.value.other : {};
+    const values = preserveOther || modelKey === previousModel || sameModel ? data.value.other : {};
     previousModel = modelKey;
     if (!selectedModel) {
       if (values !== data.value.other) data.value.other = values;
@@ -16,7 +20,24 @@ export function useModelForm(data: Ref<{ model: string; other: Record<string, un
     const next = getModelFormValues(selectedModel, values);
     // 模型列表晚到时解析出的参数通常与已存的相同，换成新对象会让画布误以为节点改过。
     if (!sameValues(data.value.other, next)) data.value.other = next;
+  }
+
+  watch([() => data.value.model, model], ([modelKey, selectedModel]) => {
+    // 撤销/重做与协作应用期间跳过同步重置，防止冲掉待恢复的自定义参数 other。
+    if (options?.shouldSkip?.()) return;
+    syncForm(modelKey, selectedModel);
   }, { immediate: true, flush: "sync" });
+  if (options?.shouldSkip) {
+    watch(options.shouldSkip, (skip, wasSkip) => {
+      if (!wasSkip || skip) return;
+      // 协作同步结束时仅同步 previousModel，不按本机模型能力改写远端参数；仅撤销/重做结束后按恢复后的模型补齐校验。
+      if (options.shouldNormalize && !options.shouldNormalize()) {
+        previousModel = data.value.model;
+        return;
+      }
+      syncForm(data.value.model, model.value, true);
+    }, { flush: "sync" });
+  }
 }
 
 function sameValues(current: Record<string, unknown> | undefined, next: Record<string, unknown>) {
@@ -59,23 +80,35 @@ function assertFieldValue(field: string, rule: Rule, value: unknown) {
 }
 
 /** 新建节点沿用上次手动选择的模型和参数；fields 为要记住的参数，模型表单 other 一并记住。 */
-export function useModelMemory<T extends { model: string; other: Record<string, unknown> }>(type: string, data: Ref<T>, fields: (keyof T & string)[]) {
+export function useModelMemory<T extends { model: string; other: Record<string, unknown> }>(
+  type: string,
+  data: Ref<T>,
+  fields: (keyof T & string)[],
+  options?: { shouldSkip?: () => boolean }
+) {
   const memory = useNodeModelMemory(type);
   const values = data as unknown as Ref<Record<string, unknown>>;
   return {
-    // 记住的模型已不可用时回退到 fallback 和节点默认参数。
+    // 记住的模型已不可用时回退到 fallback 和节点默认参数；返回是否已应用（协作/快照恢复期间跳过）。
     apply(models: readonly NodeMediaModel[], fallback?: NodeMediaModel) {
+      if (options?.shouldSkip?.()) return false;
       const saved = memory.get();
       const choice = typeof saved.model === "string" ? findNodeModel(models, saved.model) : undefined;
       if (!choice) {
         data.value.model = fallback ? getNodeModelKey(fallback) : "";
-        return;
+        return true;
+      }
+      // 模型记忆初始化修改 ratio 时，同步更新已有 followActual/aspect 比例锁的 ratio，避免引导图或替换图锁定失效。
+      if (fields.includes("ratio") && Object.hasOwn(saved, "ratio") && Object.hasOwn(values.value, "ratioOverride")) {
+        const synced = syncRatioOverride(values.value.ratioOverride, values.value.ratio, saved.ratio);
+        if (synced) values.value.ratioOverride = synced;
       }
       // 先写参数再切模型，由节点按模型能力回退不支持的取值；切换模型会重置模型表单，之后再写回。
       for (const field of fields) if (Object.hasOwn(saved, field)) values.value[field] = saved[field];
       data.value.model = getNodeModelKey(choice);
       const other = saved.other;
       if (other && typeof other === "object" && !Array.isArray(other)) data.value.other = getModelFormValues(choice, other as Record<string, unknown>);
+      return true;
     },
     remember() {
       if (data.value.model) memory.set(Object.fromEntries(["model", "other", ...fields].map(field => [field, values.value[field]])));
@@ -83,18 +116,34 @@ export function useModelMemory<T extends { model: string; other: Record<string, 
   };
 }
 
-export function useImageModelForm(data: Ref<{ model: string; other: Record<string, unknown>; size: string; ratio: string }>, model: Ref<NodeMediaModel | undefined>) {
-  useModelForm(data, model);
+export function useImageModelForm(
+  data: Ref<{ model: string; other: Record<string, unknown>; size: string; ratio: string }>,
+  model: Ref<NodeMediaModel | undefined>,
+  options?: { shouldSkip?: () => boolean; shouldNormalize?: () => boolean; onRatioAutoChange?: (ratio: string) => void }
+) {
+  useModelForm(data, model, options);
   const sizeOptions = computed(() => model.value?.imageSizes?.length ? model.value.imageSizes : ["2K"]);
   const ratioOptions = computed(() => model.value?.imageRatios?.length ? model.value.imageRatios : ["16:9"]);
-  watch(model, choice => {
-    if (!choice) return;
+  function normalize(choice = model.value) {
+    if (!choice || options?.shouldSkip?.()) return;
     // ACT: 现有分辨率使用 K 单位；出现其他单位时再统一换算，未知名称排在数值选项之后。
     if (!sizeOptions.value.includes(data.value.size)) data.value.size = sizeOptions.value.toSorted((left, right) =>
       (Number.parseFloat(left) || Infinity) - (Number.parseFloat(right) || Infinity)
     )[0]!;
-    if (!ratioOptions.value.includes(data.value.ratio)) data.value.ratio = ratioOptions.value.includes("16:9") ? "16:9" : ratioOptions.value[0]!;
-  }, { flush: "sync" });
+    if (!ratioOptions.value.includes(data.value.ratio)) {
+      const nextRatio = ratioOptions.value.includes("16:9") ? "16:9" : ratioOptions.value[0]!;
+      if (options?.onRatioAutoChange) options.onRatioAutoChange(nextRatio);
+      else data.value.ratio = nextRatio;
+    }
+  }
+  watch(model, choice => normalize(choice), { flush: "sync" });
+  const normalizeTrigger = options?.shouldNormalize ?? options?.shouldSkip;
+  if (normalizeTrigger) {
+    // 仅在撤销/重做结束后执行能力归一化，避免协作同步接收远端快照后改写并回发。
+    watch(normalizeTrigger, (skip, wasSkip) => {
+      if (wasSkip && !skip) normalize();
+    }, { flush: "sync" });
+  }
   return { sizeOptions, ratioOptions };
 }
 

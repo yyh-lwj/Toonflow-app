@@ -10,7 +10,7 @@
     :downloadName="outputFile?.url.split(/[\\/]/).at(-1)"
     @fullscreen="previewVisible = true"
     :bottomWidth="660"
-    :mediaAspect="displayFile ? imageAspect : 0">
+    :mediaAspect="effectiveAspect">
     <template v-if="editor?.mode" #top><div ref="paintToolbar" /></template>
     <template #topActions>
       <el-button class="panoramaButton" :icon="IconPanoramaHorizontal" :disabled="toolDialog?.busy || generating || deleting || uploading || editor?.busy || lighting?.generating || multiAngle?.generating || gridSplit?.splitting || panorama?.busy || !previewUrl" text title="全景图" aria-label="全景图" @click.stop="panorama?.open($event)">全景图<icon-chevron-down class="menuChevron" :size="14" /></el-button>
@@ -18,7 +18,7 @@
       <el-button :icon="IconSun" :disabled="toolDialog?.busy || generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy || !previewUrl || gridSplit?.splitting" text title="调整光线" aria-label="调整光线" @click.stop="openLighting">调整光线</el-button>
       <el-button :icon="IconCameraRotate" :disabled="toolDialog?.busy || generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy || !previewUrl || gridSplit?.splitting" text title="更换视角" aria-label="更换视角" @click.stop="openMultiAngle">更换视角</el-button>
       <el-button :icon="IconLayoutGrid" :disabled="toolDialog?.busy || generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy || !previewUrl" :loading="gridSplit?.splitting" text title="分格切图" aria-label="分格切图" @click.stop="gridSplit?.open($event)">分格切图</el-button>
-      <mediaHistory mediaType="image" :current="outputFile" :disabled="toolDialog?.busy || generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy" @select="outputs.image = { dataType: 'IMAGE', value: $event }" />
+      <mediaHistory mediaType="image" :current="outputFile" :disabled="toolDialog?.busy || generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy" @select="value => setOutputImage(value, false, true)" />
       <el-button :icon="IconReplace" :loading="uploading" :disabled="toolDialog?.busy || generating || deleting || lighting?.generating || multiAngle?.generating || panorama?.busy" text title="替换图片" aria-label="替换图片" @click.stop="toolMenu?.replaceSource('替换图片')">替换图片</el-button>
       <mediaToolMenu ref="toolMenu" :tools="imageTools" :source="outputFile" sourceKind="image" :importSource="setImageFile" :disabled="toolsDisabled || toolDialog?.busy" @select="openTool($event)" />
     </template>
@@ -92,14 +92,14 @@
             <imageGenerationSettings
               v-if="editor?.mode !== 'inpaint'"
               v-model:size="data.size"
-              v-model:ratio="data.ratio"
+              :ratio="data.ratio"
               v-model:other="data.other"
               :model="selectedModel"
               :sizes="sizeOptions"
               :ratios="ratioOptions"
               :disabled="generating || deleting || !selectedModel"
               @update:size="modelMemory.remember"
-              @update:ratio="modelMemory.remember"
+              @update:ratio="onRatioChange"
               @update:other="modelMemory.remember" />
             <el-button v-if="editor?.mode === 'inpaint'" class="confirmButton" type="primary" :icon="IconCheck" :loading="editor.busy" :disabled="deleting || uploading || !generationPrompt" @click="confirmInpaint().catch(error => showNodeError(error, '重绘节点创建失败'))">确认</el-button>
             <div v-else class="generationActions">
@@ -133,10 +133,10 @@
 <script setup lang="ts">
 import mediaNodePreview from "@toonflow/node-shared/mediaNodePreview";
 import { useMediaSize } from "@toonflow/node-shared/mediaThumbnail";
-import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
+import { computed, inject, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { ElButton, ElCard, ElOption, ElOptionGroup, ElImageViewer } from "element-plus";
 import { IconCheck, IconPhotoAi, IconSparkles, IconArrowUp, IconPlayerStopFilled, IconReplace, IconLayoutGrid, IconBrush, IconPencil, IconSun, IconCameraRotate, IconPanoramaHorizontal, IconChevronDown } from "@tabler/icons-vue";
-import { findNodeModel, getNodeModelIdentity, getNodeModelKey, nodeSkeleton, nodeTools, useNode, useNodeModelSelection, z, type NodeMediaModel, type NodeImageRequest, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
+import { defaultImageRatio, findNodeModel, getNodeModelIdentity, getNodeModelKey, getRatioOverrideAspect, isRatioFollowActual, nextGenerationRatioOverride, nodeSkeleton, nodeTools, parseAspectRatio, resizeMediaNodeForAspect, resolveGenerationAspect, syncRatioOverride, useNode, useNodeModelSelection, z, type NodeMediaModel, type NodeMediaValue, type NodeImageRequest, type NodeHandle, type RatioOverride } from "@toonflow/nodes-scaffold/runtime";
 import { groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
 import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
 import mediaToolMenu from "@toonflow/node-shared/mediaToolMenu";
@@ -170,12 +170,14 @@ defineOptions({
     { id: "image", type: "source", dataType: "IMAGE", label: "图片输出" },
   ] satisfies NodeHandle[],
 });
-const { id, node, nodeProps, nodeEvent, outputs, files, ai, updateNodeInternals } = useNode({
+const { id, node, nodeProps, nodeEvent, outputs, files, ai } = useNode({
   label: "图片生成",
   onModelsChanged: () => void refreshProviderModels(),
 });
 type PromptModel = NonNullable<InstanceType<typeof promptInput>["$props"]["modelValue"]>;
-const data = computed(() => node.data as { prompt: string; promptModel: PromptModel; inpaintPrompt: string; inpaintPromptModel: PromptModel; model: string; size: string; ratio: string; other: Record<string, unknown>; inpaint?: ImageInpaint });
+const data = computed(() => node.data as { prompt: string; promptModel: PromptModel; inpaintPrompt: string; inpaintPromptModel: PromptModel; model: string; size: string; ratio: string; ratioOverride?: RatioOverride; other: Record<string, unknown>; inpaint?: ImageInpaint });
+const isApplyingSnapshot = inject<() => boolean>("canvasSnapshotApplying", () => false);
+const isApplyingHistory = inject<() => boolean>("canvasHistoryApplying", () => false);
 data.value.prompt ??= "";
 data.value.promptModel ??= [];
 data.value.inpaintPrompt ??= "";
@@ -216,8 +218,19 @@ let generation: Promise<void> | undefined;
 let modelsRequest: Promise<void> | undefined;
 let modelsRefreshPending = false;
 const selectedModel = useNodeModelSelection(models, computed({ get: () => data.value.model, set: value => { data.value.model = value; } }));
-const modelMemory = useModelMemory("image", data, ["size", "ratio"]);
-const { sizeOptions, ratioOptions } = useImageModelForm(data, selectedModel);
+let modelMemoryPending = false;
+const modelMemory = useModelMemory("image", data, ["size", "ratio"], { shouldSkip: isApplyingSnapshot });
+const { sizeOptions, ratioOptions } = useImageModelForm(data, selectedModel, {
+  shouldSkip: isApplyingSnapshot,
+  shouldNormalize: isApplyingHistory,
+  // 模型能力自动回退比例时保留现有引导图/替换图锁，仅同步其 ratio 字段。
+  onRatioAutoChange: ratio => applyRatioChange(ratio, false, true),
+});
+watch(isApplyingSnapshot, (skip, wasSkip) => {
+  if (!wasSkip || skip || !modelMemoryPending) return;
+  modelMemoryPending = false;
+  if (!data.value.model && modelsLoaded.value) modelMemoryPending = !modelMemory.apply(models.value, modelGroups.value[0]?.models[0]);
+}, { flush: "sync" });
 const modelGroups = computed(() => groupNodeModels(models.value));
 const generationPrompt = computed(() =>
   [
@@ -284,17 +297,80 @@ const imagePreviewUrl = computed(() => editor.value?.previewSrc || previewUrl.va
 // 节点记住正在显示的图片（生成结果，或还没有结果时的重绘标注图）的像素尺寸：打开画布时不读原图就按最终大小排版，标题显示分辨率。
 const displayFile = computed(() => outputFile.value ?? (data.value.inpaint?.guide ? { url: data.value.inpaint.guide, mimeType: "image/png" } : undefined));
 const { resolution, aspect: imageAspect, unknown: sizeUnknown, remember: rememberSize } = useMediaSize(displayFile);
+function srcMatchesPath(address: string, path: string) {
+  try {
+    const parsed = new URL(address, document.baseURI);
+    if (parsed.pathname === "/api/workspaces/files/read") {
+      const queryPath = parsed.searchParams.get("path");
+      return queryPath === null || queryPath === path;
+    }
+  } catch { /* 非工作区读取地址由调用方生命周期保证 */ }
+  return true;
+}
 function readGuideSize(event: Event) {
   const image = event.target;
-  if (!(image instanceof HTMLImageElement) || !inpaintGuideUrl.value) return;
+  const path = data.value.inpaint?.guide;
+  if (!(image instanceof HTMLImageElement) || !inpaintGuideUrl.value || !path || displayFile.value?.url !== path) return;
+  if (!srcMatchesPath(inpaintGuideUrl.value, path)) return;
   const expected = new URL(inpaintGuideUrl.value, document.baseURI).href;
   if (image.currentSrc !== expected && image.currentSrc !== inpaintGuideUrl.value) return;
-  if (image.naturalWidth && image.naturalHeight) rememberSize(image.naturalWidth, image.naturalHeight);
+  if (image.naturalWidth && image.naturalHeight) rememberSize(image.naturalWidth, image.naturalHeight, path);
 }
-watch(imageAspect, async () => {
-  await nextTick();
-  updateNodeInternals();
-});
+const defaultImageAspect = parseAspectRatio(defaultImageRatio);
+const ratioFollowActual = computed(() => isRatioFollowActual(data.value.ratioOverride, displayFile.value?.url, data.value.ratio));
+const lockedAspect = computed(() => getRatioOverrideAspect(data.value.ratioOverride, displayFile.value?.url, data.value.ratio));
+const effectiveAspect = computed(() =>
+  resolveGenerationAspect({
+    selectedRatio: data.value.ratio,
+    actualAspect: displayFile.value ? imageAspect.value : 0,
+    fallbackAspect: defaultImageAspect,
+    preferActual: ratioFollowActual.value,
+    lockedAspect: lockedAspect.value,
+  })
+);
+function setRatioOverride(ratio = data.value.ratio) {
+  const url = displayFile.value?.url;
+  if (url && parseAspectRatio(ratio) > 0) data.value.ratioOverride = { url, ratio };
+  else if (data.value.ratioOverride) delete data.value.ratioOverride;
+}
+function clearRatioOverride() {
+  if (data.value.ratioOverride) delete data.value.ratioOverride;
+}
+function setOutputImage(
+  value: NodeMediaValue,
+  followActual = false,
+  preserveFrameAspect = false,
+  previousUrl = displayFile.value?.url,
+  previousAspect = imageAspect.value
+) {
+  if (followActual) data.value.ratioOverride = { url: value.url, ratio: data.value.ratio, followActual: true };
+  else if (preserveFrameAspect) {
+    // 生成或切换历史结果时不改 data.ratio，将引导图/替换素材锁定的外框比例绑定到新输出 URL，避免外框跳变。
+    const nextOverride = nextGenerationRatioOverride({
+      data: data.value,
+      currentUrl: previousUrl,
+      currentAspect: previousAspect,
+      nextUrl: value.url,
+    });
+    if (nextOverride) data.value.ratioOverride = nextOverride;
+    else clearRatioOverride();
+  } else clearRatioOverride();
+  outputs.value.image = { dataType: "IMAGE", value };
+}
+function applyRatioChange(ratio: string, remember = false, preserveLock = false) {
+  const previousAspect = effectiveAspect.value;
+  const previousRatio = data.value.ratio;
+  data.value.ratio = ratio;
+  if (preserveLock) {
+    const synced = syncRatioOverride(data.value.ratioOverride, previousRatio, ratio);
+    if (synced) data.value.ratioOverride = synced;
+  } else if (displayFile.value) setRatioOverride(ratio);
+  resizeMediaNodeForAspect(node, previousAspect, effectiveAspect.value);
+  if (remember) modelMemory.remember();
+}
+function onRatioChange(ratio: string) {
+  applyRatioChange(ratio, true);
+}
 
 onMounted(() => {
   window.addEventListener("toonflow:plugin-installed", refreshProviderModels);
@@ -336,8 +412,8 @@ async function setImageFile(file: File, canCommit?: () => boolean): Promise<stri
       await workspace.remove(url);
       return;
     }
-    // ACT: 保留历史输出文件，避免破坏撤销记录和复制节点的引用。
-    outputs.value.image = { dataType: "IMAGE", value: { url, mimeType } };
+    // ACT: 保留历史输出文件，避免破坏撤销记录和复制节点的引用；用户主动替换素材时外框跟随新图片实际比例。
+    setOutputImage({ url, mimeType }, true);
     return url;
   } catch (error) {
     showNodeError(error, "图片替换失败");
@@ -358,7 +434,7 @@ function loadModels() {
     models.value = items.filter((item) => item.type === "image");
     modelsLoaded.value = true;
     // ACT: 只给空配置选默认模型（优先上次手动选择的模型和参数），保留暂时不可用的旧选择及其参数。
-    if (!data.value.model) modelMemory.apply(models.value, modelGroups.value[0]?.models[0]);
+    if (!data.value.model) modelMemoryPending = !modelMemory.apply(models.value, modelGroups.value[0]?.models[0]);
   }).finally(() => {
     modelsLoading.value = false;
     modelsRequest = undefined;
@@ -406,6 +482,9 @@ async function startGeneration() {
   if (!input) throw new Error("请先选择图片模型");
   const controller = new AbortController();
   const inpaintData: ImageInpaint | undefined = data.value.inpaint && JSON.parse(JSON.stringify(data.value.inpaint));
+  // 提交时捕获当前媒体与生效外框比例，完成时据此锁到新输出，避免替换素材或重绘后尺寸跳变。
+  const submittedUrl = displayFile.value?.url;
+  const submittedAspect = effectiveAspect.value;
   generationController = controller;
   // ACT: 工具立即返回；任务身份先保存，卸载只停止等待，重新打开后复查。
   generation = generationState.run(async directory => {
@@ -414,7 +493,7 @@ async function startGeneration() {
       : await generationState.generate("image", { ...input, directory }, controller.signal);
     controller.signal.throwIfAborted();
     if (!result) throw new Error("供应商未返回图片");
-    outputs.value.image = { dataType: "IMAGE", value: { url: result.path, mimeType: result.mimeType } };
+    setOutputImage({ url: result.path, mimeType: result.mimeType }, false, true, submittedUrl, submittedAspect);
   })
     .catch((error) => showNodeError(error, "图片生成失败"))
     .finally(() => {
@@ -522,9 +601,14 @@ nodeTools.register({
     if (args.size !== undefined && !sizes.includes(args.size)) throw new Error(`当前模型不支持分辨率 ${args.size}，可选：${sizes.join("、")}`);
     if (args.ratio !== undefined && !ratios.includes(args.ratio)) throw new Error(`当前模型不支持比例 ${args.ratio}，可选：${ratios.join("、")}`);
     const other = getModelFormValues(choice, choice === selectedModel.value ? data.value.other : {}, args.other);
-    data.value.model = getNodeModelKey(choice);
+    const previousAspect = effectiveAspect.value;
     if (args.size !== undefined) data.value.size = args.size;
     if (args.ratio !== undefined) data.value.ratio = args.ratio;
+    data.value.model = getNodeModelKey(choice);
+    if (args.ratio !== undefined) {
+      if (displayFile.value) setRatioOverride(args.ratio);
+      resizeMediaNodeForAspect(node, previousAspect, effectiveAspect.value);
+    }
     data.value.other = other;
     return getConfig();
   },

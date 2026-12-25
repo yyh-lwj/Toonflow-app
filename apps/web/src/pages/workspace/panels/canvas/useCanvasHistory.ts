@@ -1,6 +1,8 @@
 import { computed, nextTick, onScopeDispose, ref, shallowRef, toRaw, watch } from "vue";
 import { debounce, isEqual } from "lodash-es";
 import { useVueFlow, type Node, type Edge } from "@vue-flow/core";
+import { defaultImageRatio, defaultVideoRatio } from "@toonflow/nodes-scaffold/runtime";
+import { savedMediaSize } from "@toonflow/node-shared/mediaThumbnail";
 import { useNodeEvent } from "@toonflow/nodes-scaffold/nodeEvent";
 
 type CanvasSnapshot = { nodes: Node[]; edges: Edge[]; key: string };
@@ -12,6 +14,8 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
   const grouping = ref(0);
   const nodeReferences = new Map<string, Node>();
   const edgeReferences = new Map<string, Edge>();
+  // 仅在内存记录 followActual 覆盖所对应媒体的真实比例，避免污染快照键；跨 URL 撤销时据此锁住原外框比例。
+  const overrideAspects = new Map<string, number>();
   const nodeRuntimeFields = new Set(["data", "computedPosition", "handleBounds", "selected", "dimensions", "isParent", "resizing", "dragging", "events", "initialized"]);
   const edgeRuntimeFields = new Set(["data", "selected", "sourceNode", "targetNode", "sourceX", "sourceY", "targetX", "targetY", "events", "initialized"]);
   let revision = 0;
@@ -29,8 +33,97 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
     for (const key in source) if (!runtimeFields.has(key)) result[key] = source[key];
     return result;
   };
-  // ACT: 只复制结构和名称；删除后恢复内容由节点、连线引用保留。
-  const nodeEntry = (node: Node) => ({ ...fields(node, nodeRuntimeFields), data: { label: node.data?.label } });
+  // ACT: 复制结构以及参与历史恢复的字段（名称、模型联动参数、自定义配置 other、视频模式 mode、比例与比例覆盖标记）；删除后恢复其余内容由节点、连线引用保留。
+  const historyDataKeys = ["label", "model", "size", "duration", "resolution", "ratio", "ratioOverride", "generateAudio", "mode", "other"] as const;
+  const defaultRatios: Record<string, string> = {
+    "remote-imageGenerationNode": defaultImageRatio,
+    "remote-videoGenerationNode": defaultVideoRatio,
+  };
+  const currentMediaUrl = (data: Record<string, unknown> | undefined) => {
+    const outputs = data?.outputs as { image?: { dataType?: string; value?: { url?: unknown } }; video?: { dataType?: string; value?: { url?: unknown } } } | undefined;
+    if (outputs?.image?.dataType === "IMAGE" && typeof outputs.image.value?.url === "string") return outputs.image.value.url;
+    if (outputs?.video?.dataType === "VIDEO" && typeof outputs.video.value?.url === "string") return outputs.video.value.url;
+    const guide = (data?.inpaint as { guide?: unknown } | undefined)?.guide;
+    return typeof guide === "string" ? guide : undefined;
+  };
+  const nodeDataEntry = (data: Node["data"]) => {
+    const source = data ? toRaw(data) as Record<string, unknown> : undefined;
+    const entry: Record<string, unknown> = { label: source?.label };
+    for (const key of historyDataKeys) {
+      if (key === "label") continue;
+      if (source && Object.hasOwn(source, key)) entry[key] = source[key];
+    }
+    const override = entry.ratioOverride as { url?: unknown; followActual?: unknown } | undefined;
+    if (override && typeof override === "object" && override.followActual === true && typeof override.url === "string") {
+      const saved = savedMediaSize(source, override.url);
+      if (saved) overrideAspects.set(override.url, saved.width / saved.height);
+    }
+    return entry;
+  };
+  const applyNodeData = (target: Record<string, unknown>, savedData: Record<string, unknown> | undefined, nodeType?: string) => {
+    for (const key of historyDataKeys) {
+      if (key === "ratio") {
+        if (savedData && Object.hasOwn(savedData, key) && savedData[key] !== undefined && savedData[key] !== null) {
+          const value = savedData[key];
+          if (JSON.stringify(toRaw(target[key])) !== JSON.stringify(value)) target[key] = value;
+        } else if (nodeType && Object.hasOwn(defaultRatios, nodeType)) {
+          const fallback = defaultRatios[nodeType]!;
+          if (target[key] !== fallback) target[key] = fallback;
+        } else if (Object.hasOwn(target, key)) {
+          delete target[key];
+        }
+        continue;
+      }
+      if (key === "ratioOverride") {
+        const savedOverride = savedData && Object.hasOwn(savedData, key) ? savedData[key] : undefined;
+        if (!savedOverride || typeof savedOverride !== "object") {
+          if (Object.hasOwn(target, key)) delete target[key];
+          continue;
+        }
+        const item = savedOverride as { url?: unknown; ratio?: unknown; followActual?: unknown; aspect?: unknown };
+        const liveUrl = currentMediaUrl(target);
+        const savedRatio = typeof item.ratio === "string" ? item.ratio : "";
+        if (!liveUrl || typeof item.url !== "string") {
+          if (Object.hasOwn(target, key)) delete target[key];
+          continue;
+        }
+        if (item.url === liveUrl) {
+          if (JSON.stringify(toRaw(target[key])) !== JSON.stringify(savedOverride)) target[key] = savedOverride;
+          continue;
+        }
+        // 历史快照不保存 outputs，跨媒体 URL 恢复时按当前输出重绑，不把旧 followActual 误挂到新生成结果上。
+        const locked = typeof item.aspect === "number" && Number.isFinite(item.aspect) && item.aspect > 0 && Number.isFinite(1 / item.aspect) ? item.aspect : 0;
+        const cached = !locked && item.followActual === true ? (overrideAspects.get(item.url) ?? 0) : 0;
+        const preserved = locked || cached;
+        if (preserved > 0) {
+          const rebound = { url: liveUrl, ratio: savedRatio, aspect: preserved };
+          if (JSON.stringify(toRaw(target[key])) !== JSON.stringify(rebound)) target[key] = rebound;
+        } else if (item.followActual === true) {
+          if (Object.hasOwn(target, key)) delete target[key];
+        } else {
+          const rebound = { url: liveUrl, ratio: savedRatio };
+          if (JSON.stringify(toRaw(target[key])) !== JSON.stringify(rebound)) target[key] = rebound;
+        }
+        continue;
+      }
+      if (key === "other") {
+        if (savedData && Object.hasOwn(savedData, key)) {
+          const value = savedData[key];
+          if (JSON.stringify(toRaw(target[key])) !== JSON.stringify(value)) target[key] = value;
+        } else if (Object.hasOwn(target, key) && nodeType && Object.hasOwn(defaultRatios, nodeType)) {
+          target[key] = {};
+        }
+        continue;
+      }
+      if (savedData && Object.hasOwn(savedData, key)) {
+        const value = savedData[key];
+        if (JSON.stringify(toRaw(target[key])) !== JSON.stringify(value)) target[key] = value;
+      } else if ((key === "label" || key === "duration" || key === "mode") && Object.hasOwn(target, key)) {
+        delete target[key];
+      }
+    }
+  };
+  const nodeEntry = (node: Node) => ({ ...fields(node, nodeRuntimeFields), data: nodeDataEntry(node.data) });
   const edgeEntry = (edge: Edge) => fields(edge, edgeRuntimeFields);
 
   function captureKey() {
@@ -43,6 +136,62 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
 
   // 只比较是否变化时用 captureKey，不解析出快照副本。
   const capture = (key = captureKey()): CanvasSnapshot => ({ ...JSON.parse(key), key });
+
+  /** 延迟挂载节点补齐默认字段后，仅回填各历史快照中原本缺失的联动键，不覆盖位置、已有改动或缺失的 ratioOverride。 */
+  function syncBaseline(ids: string[]) {
+    if (!binding() || !ids.length || !snapshots.value.length) return;
+    const entries = new Map<string, Record<string, unknown>>();
+    for (const id of ids) {
+      const node = flow.findNode(id);
+      if (node && isPersistent(node)) entries.set(id, JSON.parse(JSON.stringify(nodeDataEntry(node.data))));
+    }
+    if (!entries.size) return;
+    snapshots.value = snapshots.value.map(snapshot => {
+      let changed = false;
+      const nodes = snapshot.nodes.map(node => {
+        const initialized = entries.get(node.id);
+        if (!initialized) return node;
+        const current = (node.data && typeof node.data === "object" ? node.data : {}) as Record<string, unknown>;
+        let nextData: Record<string, unknown> | undefined;
+        for (const [key, value] of Object.entries(initialized)) {
+          if (key === "label" || key === "ratioOverride" || Object.hasOwn(current, key) || value === undefined) continue;
+          nextData ??= { ...current };
+          nextData[key] = value;
+        }
+        if (!nextData) return node;
+        changed = true;
+        return { ...node, data: nextData };
+      });
+      if (!changed) return snapshot;
+      return { ...snapshot, nodes, key: JSON.stringify({ nodes, edges: snapshot.edges }) };
+    });
+  }
+
+  /** 生成或替换媒体导致输出 URL 与比例锁换绑时，仅更新当前历史快照中的 ratioOverride，不新增撤销步骤。 */
+  function syncMediaOverride(id: string) {
+    if (!binding() || applying.value || !snapshots.value.length || cursor.value < 0) return;
+    const live = flow.findNode(id);
+    const snapshot = snapshots.value[cursor.value];
+    if (!live || !snapshot || !isPersistent(live)) return;
+    const liveEntry = nodeDataEntry(live.data);
+    let changed = false;
+    const nodes = snapshot.nodes.map(node => {
+      if (node.id !== id) return node;
+      const current = (node.data && typeof node.data === "object" ? node.data : {}) as Record<string, unknown>;
+      const had = Object.hasOwn(current, "ratioOverride");
+      const has = Object.hasOwn(liveEntry, "ratioOverride");
+      if (had === has && JSON.stringify(current.ratioOverride) === JSON.stringify(liveEntry.ratioOverride)) return node;
+      changed = true;
+      const nextData = { ...current };
+      if (has) nextData.ratioOverride = JSON.parse(JSON.stringify(liveEntry.ratioOverride));
+      else delete nextData.ratioOverride;
+      return { ...node, data: nextData };
+    });
+    if (!changed) return;
+    const next = [...snapshots.value];
+    next[cursor.value] = { ...snapshot, nodes, key: JSON.stringify({ nodes, edges: snapshot.edges }) };
+    snapshots.value = next;
+  }
 
   // 他人的修改记为一直存在：写入全部历史快照，撤销和重做只回退本人改动，已被他人改过的元素跳过。
   function rebase(nodes: Node[], edges: Edge[], removedNodes: string[], removedEdges: string[]) {
@@ -82,7 +231,20 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
       const nodes = merge(snapshot.nodes, remoteNodes, (node, next) => {
         const current = sameStructure.get(node.id);
         if (!current) return next;
-        return current.data?.label === next.data?.label ? node : { ...node, data: next.data };
+        // 仅将远端相对当前快照实际变更的字段合并进旧快照，避免他人仅改名就覆盖本人旧的比例/参数历史。
+        const currentData = (current.data ?? {}) as Record<string, unknown>;
+        const nextData = (next.data ?? {}) as Record<string, unknown>;
+        const patched: Record<string, unknown> = { ...(node.data as Record<string, unknown> | undefined) };
+        let changed = false;
+        for (const key of historyDataKeys) {
+          const hadCurrent = Object.hasOwn(currentData, key);
+          const hasNext = Object.hasOwn(nextData, key);
+          if (hadCurrent === hasNext && isEqual(currentData[key], nextData[key])) continue;
+          changed = true;
+          if (hasNext) patched[key] = nextData[key];
+          else delete patched[key];
+        }
+        return changed ? { ...node, data: patched } : node;
       }, existingGroups);
       const ids = new Set(nodes.map(node => node.id));
       // 对方在本地新建的分组里添加或移动了节点，而旧快照里还没有这个组。把坐标换算到仍存在的祖先下。
@@ -176,13 +338,11 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
         const node = flow.findNode(saved.id);
         if (node) {
           restoreFields(node, saved, nodeRuntimeFields);
-          if (Object.hasOwn(saved.data ?? {}, "label")) node.data.label = saved.data!.label;
-          else delete node.data.label;
+          applyNodeData(node.data as Record<string, unknown>, saved.data as Record<string, unknown> | undefined, saved.type);
           return node;
         }
-        const data = JSON.parse(JSON.stringify(nodeReferences.get(saved.id)?.data ?? saved.data ?? {}));
-        if (Object.hasOwn(saved.data ?? {}, "label")) data.label = saved.data!.label;
-        else delete data.label;
+        const data = JSON.parse(JSON.stringify(nodeReferences.get(saved.id)?.data ?? saved.data ?? {})) as Record<string, unknown>;
+        applyNodeData(data, saved.data as Record<string, unknown> | undefined, saved.type);
         const restored = { ...saved, data };
         Reflect.deleteProperty(restored, "initialized");
         return restored;
@@ -198,6 +358,11 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
       }));
       await nextTick();
       if (currentRevision !== revision) return;
+      // 放开快照标记后等一拍，让节点内联动参数完成归一化校验，再把合法结果记为当前快照。
+      applying.value = false;
+      await nextTick();
+      if (currentRevision !== revision) return;
+      record.cancel();
       snapshots.value[index] = capture();
       cursor.value = index;
       dirty = false;
@@ -267,6 +432,7 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
     cursor.value = -1;
     nodeReferences.clear();
     edgeReferences.clear();
+    overrideAspects.clear();
     remoteNodes.clear();
     remoteEdges.clear();
     applying.value = false;
@@ -278,5 +444,5 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
   onScopeDispose(() => { revision++; record.cancel(); });
 
   const getRetainedNodes = () => [...nodeReferences.values(), ...flow.getNodes.value.filter(isPersistent)];
-  return { canUndo, canRedo, record, commit, undo, redo, batch, finishDrag, rebase, getRetainedNodes };
+  return { canUndo, canRedo, record, commit, undo, redo, batch, finishDrag, rebase, syncBaseline, syncMediaOverride, getRetainedNodes, isApplying: () => applying.value };
 }
