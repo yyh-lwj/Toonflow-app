@@ -1,41 +1,98 @@
 version: 2.1
+
+# macOS ARM64 备用构建通道：动态读取 appVersion.ts，仅在 v* tag 触发，不自动推送 GitHub Release。
+
 jobs:
   build-macos-arm64:
     macos:
       xcode: 16.4.0
-    resource_class: macos.m1.medium.gen1
+    # 已移除退役的 macos.m1.medium.gen1，改由平台使用当前 Xcode 镜像对应的默认规格。
     environment:
-      appVersion: "2.0.6"
-      TOONFLOW_APP_VERSION: "2.0.6"
       macCodesign: "0"
       TOONFLOW_MAC_CODESIGN: "0"
       TOONFLOW_EXTERNAL_RUNTIME: "1"
     steps:
       - checkout
       - run:
-          name: Install Bun 1.4.5 and verify arm64
+          name: Install Bun/Node and resolve app version
           command: |
+            set -euo pipefail
             uname -m
             sw_vers
             curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.5"
-            curl -fsSL https://nodejs.org/dist/v24.11.0/node-v24.11.0-darwin-arm64.tar.gz -o /tmp/node.tar.gz && mkdir -p "$HOME/.local" && tar -xzf /tmp/node.tar.gz -C "$HOME/.local" && export PATH="$HOME/.local/node-v24.11.0-darwin-arm64/bin:$HOME/.bun/bin:$PATH" && node --version
+            curl -fsSL https://nodejs.org/dist/v24.11.0/node-v24.11.0-darwin-arm64.tar.gz -o /tmp/node.tar.gz
+            mkdir -p "$HOME/.local"
+            tar -xzf /tmp/node.tar.gz -C "$HOME/.local"
+            rm -f /tmp/node.tar.gz
+            export PATH="$HOME/.local/node-v24.11.0-darwin-arm64/bin:$HOME/.bun/bin:$PATH"
+            node --version
             bun --version
+            version="$(bun -e '
+              import { readFileSync } from "node:fs";
+              const source = readFileSync("appVersion.ts", "utf8");
+              const match = source.match(/\|\|\s*["'\''](\d+\.\d+\.\d+)["'\'']/);
+              if (!match) throw new Error("无法从 appVersion.ts 解析默认版本号");
+              const version = match[1];
+              const tag = (process.env.CIRCLE_TAG || "").trim();
+              if (tag && tag !== `v${version}`) {
+                throw new Error(`CircleCI tag (${tag}) 与 appVersion.ts (${version}) 不一致`);
+              }
+              console.log(version);
+            ')"
+            echo "export PATH=\"$HOME/.local/node-v24.11.0-darwin-arm64/bin:$HOME/.bun/bin:\$PATH\"" >> "$BASH_ENV"
+            echo "export appVersion=\"$version\"" >> "$BASH_ENV"
+            echo "export TOONFLOW_APP_VERSION=\"$version\"" >> "$BASH_ENV"
+            echo "解析目标版本：$version"
       - run:
-          name: Build Toonflow 2.0.6 macOS arm64 package
+          name: Check, test, and build macOS arm64 package
           no_output_timeout: 60m
           command: |
             set -euo pipefail
-            curl -fsSL https://nodejs.org/dist/v24.11.0/node-v24.11.0-darwin-arm64.tar.gz -o /tmp/node.tar.gz && mkdir -p "$HOME/.local" && tar -xzf /tmp/node.tar.gz -C "$HOME/.local" && export PATH="$HOME/.local/node-v24.11.0-darwin-arm64/bin:$HOME/.bun/bin:$PATH" && node --version
             bun install --frozen-lockfile
+            bun run check
+            bun run test:regression
             bun apps/desktop/node_modules/electrobun/bin/electrobun.cjs prepare
             bun packages/startup/scripts/buildMac.ts
-            bun run release:desktop "$appVersion" --initial
-            test -f "build/desktop/releases/macArm64/2.0.6/toonflow-2.0.6-macos-arm64.pkg"
-            ls -lh build/desktop/releases/macArm64/2.0.6/
+            bun run release:desktop "$appVersion" --auto
+            releaseDir="build/desktop/releases/macArm64/$appVersion"
+            test -s "$releaseDir/toonflow-${appVersion}-macos-arm64.pkg"
+            test -s "$releaseDir/stable-macos-arm64-update.json"
+            test -s "$releaseDir/stable-macos-arm64-checksum.json"
+            export releaseDir
+            bun -e '
+              import { readdirSync, statSync } from "node:fs";
+              import { join } from "node:path";
+              const dir = process.env.releaseDir!;
+              if (readdirSync(dir).some(name => name.endsWith(".patch"))) {
+                throw new Error("macOS 发布目录不应包含失效的 .patch 文件");
+              }
+              const manifest = await Bun.file(join(dir, "stable-macos-arm64-update.json")).json();
+              const artifact = manifest?.artifact;
+              if (typeof artifact?.file !== "string" || !artifact.file.endsWith(".tar.zst")
+                || !Number.isSafeInteger(artifact.size) || artifact.size <= 0
+                || typeof artifact.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(artifact.sha256)) {
+                throw new Error("macOS 清单缺少有效 artifact.file/size/sha256");
+              }
+              const archivePath = join(dir, artifact.file);
+              if (statSync(archivePath).size !== artifact.size) throw new Error("macOS 归档大小与清单不一致");
+              const digest = new Bun.CryptoHasher("sha256");
+              for await (const chunk of Bun.file(archivePath).stream()) digest.update(chunk);
+              if (digest.digest("hex") !== artifact.sha256) throw new Error("macOS 归档 SHA-256 与清单不一致");
+            '
+            # store_artifacts 不展开环境变量，统一复制到固定路径归档。
+            rm -rf build/desktop/releases/macArm64/latest
+            cp -R "$releaseDir" build/desktop/releases/macArm64/latest
+            ls -lh build/desktop/releases/macArm64/latest
       - store_artifacts:
-          path: build/desktop/releases/macArm64/2.0.6
-          destination: toonflow-2.0.6-macos-arm64
+          path: build/desktop/releases/macArm64/latest
+          destination: toonflow-macos-arm64
+
 workflows:
   build-macos:
     jobs:
-      - build-macos-arm64
+      - build-macos-arm64:
+          filters:
+            tags:
+              only: /^v\d+\.\d+\.\d+$/
+            branches:
+              ignore: /.*/

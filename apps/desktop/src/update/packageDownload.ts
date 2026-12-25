@@ -8,10 +8,12 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 const maxSize = 512 * 1024 * 1024;
+export const maxTarSize = 2 * 1024 * 1024 * 1024;
 export const shaPattern = /^[a-f0-9]{64}$/;
 const buildPattern = /^[a-zA-Z0-9]{1,64}$/;
 const versionPattern = /^\d+\.\d+\.\d+$/;
 export type packageAsset = { file: string; size: number; sha256: string };
+export type checksumInfo = { hash: string; tarSha256: string; tarSize: number };
 export type versionInfo = { identifier: string; version: string; channel: string; hash: string; baseUrl: string };
 type downloadProgress = NonNullable<updateSnapshot["updateProgress"]>;
 
@@ -29,7 +31,7 @@ export async function matches(path: string, sha256: string, size?: number) {
 }
 
 // 系统即将以管理员身份安装此包；包括重定向在内只接受 HTTPS，本机自定义更新源可用 HTTP。
-async function fetchAsset(baseUrl: string, name: string, signal: AbortSignal) {
+export async function fetchAssetResponse(baseUrl: string, name: string, signal: AbortSignal): Promise<Response> {
   let url = new URL(name, baseUrl.replace(/\/?$/, "/"));
   let requiresHttps = false;
   url.searchParams.set("transaction", randomUUID());
@@ -40,13 +42,17 @@ async function fetchAsset(baseUrl: string, name: string, signal: AbortSignal) {
       throw new Error(t`更新地址无效`);
     }
     const response = await fetch(url, { signal, redirect: "manual" });
-    if (response.ok && response.body) return response.body;
+    if (response.ok && response.body) return response;
     await response.body?.cancel();
     const location = response.headers.get("location");
     if (![301, 302, 303, 307, 308].includes(response.status) || !location) throw new Error(t`下载更新失败：HTTP ${response.status}`);
     url = new URL(location, url);
   }
   throw new Error(t`更新地址无效`);
+}
+
+export async function fetchAsset(baseUrl: string, name: string, signal: AbortSignal) {
+  return (await fetchAssetResponse(baseUrl, name, signal)).body!;
 }
 
 export function readInstalledVersion(resourcesDirectory: string, channels: string[]): versionInfo {
@@ -75,6 +81,24 @@ export async function readPackageManifest(info: versionInfo, platform: "linux" |
   return next;
 }
 
+export async function readChecksumManifest(info: versionInfo, platform: "linux" | "macos", expectedHash: string): Promise<checksumInfo> {
+  const prefix = `${info.channel}-${platform}-${process.arch}`;
+  const body = await fetchAsset(info.baseUrl, `${prefix}-checksum.json`, AbortSignal.timeout(30000));
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for await (const chunk of body) {
+    length += chunk.length;
+    if (length > 65536) throw new Error(t`更新校验清单过大`);
+    chunks.push(chunk);
+  }
+  const checksum = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  if (checksum?.hash !== expectedHash || typeof checksum.tarSha256 !== "string" || !shaPattern.test(checksum.tarSha256)
+    || !Number.isSafeInteger(checksum.tarSize) || checksum.tarSize <= 0 || checksum.tarSize > maxTarSize) {
+    throw new Error(t`更新校验清单无效或与目标构建不一致`);
+  }
+  return { hash: checksum.hash, tarSha256: checksum.tarSha256, tarSize: checksum.tarSize };
+}
+
 export function packageAssetName(baseUrl: string, alias: string, file: string) {
   return baseUrl.replace(/\/$/, "") === "https://api.toonflow.net/web/version/desktopUpdates" ? alias : file;
 }
@@ -93,4 +117,40 @@ export async function downloadPackage(baseUrl: string, asset: packageAsset, name
   } }), createWriteStream(path, { flags: "wx", mode: 0o600 }), { signal });
   if (progress.received !== asset.size || digest.digest("hex") !== asset.sha256) throw new Error(t`更新包校验失败`);
   progress.phase = "preparing";
+}
+
+// 兼容含 artifact.size/sha256 的新清单（精确校验）与缺少该字段的旧清单（限额流式下载，由 checksum.json 校验解压产物）。
+export async function downloadArtifact(
+  baseUrl: string,
+  name: string,
+  path: string,
+  setProgress: (progress: downloadProgress) => void,
+  expected?: packageAsset,
+): Promise<{ size: number; sha256: string }> {
+  if (expected) {
+    if (!validAsset(expected, name)) throw new Error(t`更新清单不匹配当前应用`);
+    await downloadPackage(baseUrl, expected, name, path, setProgress);
+    return { size: expected.size, sha256: expected.sha256 };
+  }
+  const signal = AbortSignal.timeout(15 * 60_000);
+  const response = await fetchAssetResponse(baseUrl, name, signal);
+  const contentLength = response.headers.get("content-length");
+  const contentEncoding = response.headers.get("content-encoding");
+  const parsedTotal = Number(contentLength);
+  const total = (!contentEncoding || contentEncoding === "identity") && contentLength && /^\d+$/.test(contentLength)
+    && Number.isSafeInteger(parsedTotal) && parsedTotal > 0 && parsedTotal <= maxSize ? parsedTotal : undefined;
+  const digest = createHash("sha256");
+  const progress: downloadProgress = { phase: "downloading", received: 0, total };
+  setProgress(progress);
+  await pipeline(Readable.from(response.body!), new Transform({ transform(chunk: Buffer, encoding, callback) {
+    progress.received += chunk.length;
+    if (progress.received > maxSize) return callback(new Error(t`更新包超过允许大小`));
+    digest.update(chunk);
+    callback(null, chunk);
+  } }), createWriteStream(path, { flags: "wx", mode: 0o600 }), { signal });
+  if (progress.received <= 0 || (total !== undefined && progress.received !== total)) {
+    throw new Error(t`更新包大小与响应长度不一致`);
+  }
+  progress.phase = "preparing";
+  return { size: progress.received, sha256: digest.digest("hex") };
 }

@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeAtomicSync } from "@toonflow/file";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeAtomicSync } from "@toonflow/file";
 import { file, write } from "@toonflow/file/bun";
 import { join, resolve } from "node:path";
 import desktopConfig from "../../../electrobun.config";
@@ -8,12 +8,22 @@ if (process.platform !== "darwin" || !["x64", "arm64"].includes(process.arch)) {
   throw new Error("macOS 安装包需要在 Mac x64/arm64 环境构建。");
 }
 
-async function run(command: string[]) {
+async function run(command: string[], env?: NodeJS.ProcessEnv) {
   console.log(`执行 macOS 打包命令：${command[0]}`);
-  const child = Bun.spawn(command, { stdin: "ignore", stdout: "inherit", stderr: "inherit", timeout: 600000 });
+  const child = Bun.spawn(command, {
+    stdin: "ignore", stdout: "inherit", stderr: "inherit", timeout: 600000,
+    ...(env ? { env: { ...process.env, ...env } } : {}),
+  });
   const exitCode = await child.exited;
   if (exitCode !== 0) throw new Error(`macOS 安装包制作失败：${command[0]}（退出码 ${exitCode}，信号 ${child.signalCode ?? "无"}）`);
   console.log(`完成 macOS 打包命令：${command[0]}`);
+}
+
+async function hashFile(path: string) {
+  const target = file(path);
+  const digest = new Bun.CryptoHasher("sha256");
+  for await (const chunk of target.stream()) digest.update(chunk);
+  return { size: target.size, sha256: digest.digest("hex") };
 }
 
 async function verifyPackageIdentity(path: string, identity: string) {
@@ -92,6 +102,34 @@ try {
         await run(["/usr/bin/codesign", "--force", "--timestamp", "--options", "runtime", "--entitlements", entitlements, "--sign", identity, path]);
       }
       await run(["/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2", appPath]);
+    } else {
+      // 未签名构建替换 bun 与 runtimeInfo.json 后必须重建 ad-hoc 签名，避免 Apple Silicon 启动即被系统杀死。
+      await run(["/usr/bin/codesign", "--force", "--sign", "-", bunPath]);
+      await run(["/usr/bin/codesign", "--force", "--deep", "--sign", "-", appPath]);
+      await run(["/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2", appPath]);
+    }
+    // 将改造并重签后的 .app 回写为在线热更新包，同时更新 checksum.json 保持与 .pkg 内容一致。
+    const rebuiltTarPath = join(stagingDir, "rebuilt.tar");
+    const tempArchivePath = join(artifactDir, `.${archiveName}.${crypto.randomUUID()}.tmp`);
+    try {
+      await run(["/usr/bin/tar", "--no-xattrs", "-cf", rebuiltTarPath, "-C", applicationDir, appName], { COPYFILE_DISABLE: "1" });
+      const tarMeta = await hashFile(rebuiltTarPath);
+      const compressed = Bun.zstdCompressSync(new Uint8Array(await file(rebuiltTarPath).arrayBuffer()));
+      await write(tempArchivePath, compressed);
+      renameSync(tempArchivePath, join(artifactDir, archiveName));
+      const checksumPath = join(artifactDir, `${prefix}-checksum.json`);
+      const existingChecksum = existsSync(checksumPath) ? await file(checksumPath).json().catch(() => ({})) : {};
+      writeAtomicSync(checksumPath, JSON.stringify({
+        ...existingChecksum,
+        hash: manifest.hash,
+        tarSha256: tarMeta.sha256,
+        tarSize: tarMeta.size,
+      }));
+    } catch (error) {
+      rmSync(tempArchivePath, { force: true });
+      throw error;
+    } finally {
+      rmSync(rebuiltTarPath, { force: true });
     }
   }
 
@@ -177,10 +215,11 @@ trap 'exit 2' HUP INT TERM
     }
   }
   await verifyPackageIdentity(output, identity);
-  const pkg = file(output);
-  const digest = new Bun.CryptoHasher("sha256");
-  for await (const chunk of pkg.stream()) digest.update(chunk);
-  manifest.pkg = { file: outputName, size: pkg.size, sha256: digest.digest("hex") };
+  const pkgMeta = await hashFile(output);
+  const archiveMeta = await hashFile(join(artifactDir, archiveName));
+  // 无论是否启用外部运行时，均将最终 .tar.zst 摘要回写清单供客户端流式校验。
+  manifest.artifact = { ...manifest.artifact, file: archiveName, size: archiveMeta.size, sha256: archiveMeta.sha256 };
+  manifest.pkg = { file: outputName, size: pkgMeta.size, sha256: pkgMeta.sha256 };
   renameSync(output, join(artifactDir, outputName));
   writeAtomicSync(manifestPath, JSON.stringify(manifest));
   // 清理本仓库旧构建生成的拖拽镜像与 hdiutil 包装器。

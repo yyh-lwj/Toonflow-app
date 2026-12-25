@@ -91,9 +91,10 @@ if (!initial) {
   console.log(`构建首次完整版本：${version}，不生成增量补丁。`);
 }
 
+// macOS 重打 tar.zst 后旧补丁会失配，且无签名热更新直接走完整归档，故 macOS 禁用 Electrobun .patch 生成。
 await $`${process.execPath} run package:desktop`
   .cwd(projectDir)
-  .env({ ...process.env, appVersion: version, generateUpdatePatch: initial ? "0" : "1" });
+  .env({ ...process.env, appVersion: version, generateUpdatePatch: !isMac && !initial ? "1" : "0" });
 
 // ACT: 本机 SDK 产物直接读取，完整清单校验仅用于远程基线。
 const manifest = await file(join(artifactDir, manifestName)).json();
@@ -111,6 +112,23 @@ const names: string[] = [manifest.artifact.file, checksumName];
 if (isMac) {
   const packageName = `toonflow-${version}-macos-${process.arch}.pkg`;
   if (manifest.pkg?.file !== packageName) throw new Error("本次 macOS 构建缺少 PKG 安装包清单。");
+  // 仅对 macOS 强校验 artifact.size 与 artifact.sha256，防止重打或构建异常时产出不可校验的热更新清单。
+  const artifact = manifest.artifact;
+  if (typeof artifact?.file !== "string" || !artifact.file.startsWith(`${prefix}-`)
+    || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*\.tar\.zst$/.test(artifact.file)
+    || !Number.isSafeInteger(artifact.size) || artifact.size <= 0
+    || typeof artifact.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(artifact.sha256)) {
+    throw new Error("本次 macOS 构建的更新清单缺少有效的 artifact 校验信息。");
+  }
+  const archiveFile = file(join(artifactDir, artifact.file));
+  if (!existsSync(join(artifactDir, artifact.file)) || archiveFile.size !== artifact.size) {
+    throw new Error(`本次 macOS 更新归档大小与清单不一致：${artifact.file}`);
+  }
+  const archiveDigest = new Bun.CryptoHasher("sha256");
+  for await (const chunk of archiveFile.stream()) archiveDigest.update(chunk);
+  if (archiveDigest.digest("hex") !== artifact.sha256) {
+    throw new Error(`本次 macOS 更新归档 SHA-256 与清单不一致：${artifact.file}`);
+  }
   names.push(packageName);
 } else if (platform === "linux") {
   const packageName = `toonflow-${version}-linux-${process.arch}.deb`;
@@ -124,7 +142,7 @@ if (isMac) {
   }
 }
 else names.push(`toonflow-${version}${process.arch === "arm64" ? "-win-arm64" : ""}-Setup.exe`);
-if (previousHash) names.push(`${prefix}-${previousHash}.patch`);
+if (!isMac && previousHash) names.push(`${prefix}-${previousHash}.patch`);
 for (const name of names) {
   if (!existsSync(join(artifactDir, name))) throw new Error(`构建产物缺失，未创建发布快照：${name}`);
 }

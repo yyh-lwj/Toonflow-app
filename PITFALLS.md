@@ -23,4 +23,6 @@
 - 供应商更新源和桌面发布的 `baseUrl` 都必须指向 fork `yyh-lwj/Toonflow-app`。桌面更新指向官方源会升回官方版，丢失定制功能。
 - workflow 的默认版本号可能滞后。打包时在 GitHub Actions 的 `workflow_dispatch` 输入目标版本覆盖默认值。Mac 走 CircleCI，单独核对环境变量和产物路径。
 - 未签名包的应用内更新可能被系统拦截。遇到这种情况，核对 fork 和版本，手动安装对应平台的安装包。
+- Mac 热更新（2.0.7 起）：默认走 `macAppUpdater` 下载 tar.zst 原地替换 `.app`，不走 pkg 公证校验；`TOONFLOW_MAC_UPDATER=pkg` 切回旧路径。构建期必须把 externalRuntime 回写进 tar 并重算 checksum/manifest.artifact、ad-hoc 重签，否则热更新装到缺 runtimeInfo 的包。回滚 mv 失败不得删临时应用；启动确认须核对路径+版本+hash 防多副本误确认。
+- 自动发版（2.0.7 起）：push tag `vX.Y.Z` 触发 build-installers，tag 必须等于 appVersion.ts；已发布正式 Release 拒绝覆盖重发，要重发先删 Release 或升版本。CircleCI 仅 v* tag 触发作 Mac 备用，不推 Release；其 resource_class 勿写已退役的 macos.m1.medium.gen1。
 - 本地克隆是上游基线叠加大量未提交改动。Muse 推送前先与 fork 远程逐文件比对，只挑本次确认的文件，切勿全量提交。节点尺寸改动暂停且未推送，不得顺带推送。

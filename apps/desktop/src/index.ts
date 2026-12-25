@@ -17,6 +17,7 @@ import Electrobun, { ApplicationMenu, BrowserWindow, PATHS, Screen, Utils, Updat
 import { parseInstallUrl } from "./protocol";
 import saveFile, { selectSaveFile } from "./saveFile";
 import createLinuxDebUpdater from "./update/linuxDebUpdater";
+import createMacAppUpdater, { confirmMacUpdateStartup } from "./update/macAppUpdater";
 import createMacPkgUpdater from "./update/macPkgUpdater";
 import createWindowsUpdater, { confirmWindowsUpdateStartup } from "./update/windowsUpdater";
 import showWindowsNotification from "./windowsNotification";
@@ -322,8 +323,25 @@ async function start() {
     });
     let isShowing = false;
     const lifecycle = Utils as unknown as Parameters<typeof createWindowsUpdater>[1];
-    const usesSystemInstaller = process.platform === "darwin";
-    const updater = usesSystemInstaller ? createMacPkgUpdater(PATHS.RESOURCES_FOLDER)
+    // macOS 默认走无签名 .app 原地热更新，仅显式指定 TOONFLOW_MAC_UPDATER=pkg 时回退到旧签名 .pkg 路径。
+    const useMacPkgFallback = process.platform === "darwin" && process.env.TOONFLOW_MAC_UPDATER === "pkg";
+    const usesSystemInstaller = useMacPkgFallback;
+    const confirmUpdateStartup = (failed = false): boolean => {
+      if (process.platform === "win32") {
+        confirmWindowsUpdateStartup(PATHS.RESOURCES_FOLDER, failed);
+        return false;
+      }
+      if (process.platform === "darwin" && !useMacPkgFallback) {
+        return confirmMacUpdateStartup(PATHS.RESOURCES_FOLDER, failed);
+      }
+      return false;
+    };
+    const updater = useMacPkgFallback ? createMacPkgUpdater(PATHS.RESOURCES_FOLDER)
+      : process.platform === "darwin" ? createMacAppUpdater(PATHS.RESOURCES_FOLDER, {
+        // 后台助手启动后通过 setTimeout 退出，必须重新进入 quitApproval 上下文，避免触发二次退出确认。
+        quit: (code = 0) => quitApproval.run(true, () => Utils.quit(code)),
+        showItemInFolder: path => Utils.showItemInFolder(path),
+      })
       : process.platform === "win32" ? createWindowsUpdater(PATHS.RESOURCES_FOLDER, lifecycle, connection.multiTenant)
       : process.platform === "linux" && process.env.TOONFLOW_INSTALL_METHOD === "deb"
         ? createLinuxDebUpdater(PATHS.RESOURCES_FOLDER, dataDirectory, lifecycle) : Updater;
@@ -378,14 +396,20 @@ async function start() {
           void restoreInstallRegistration(installDirectory);
         }
         if (failed && !connection.remote) {
-          if (process.platform === "win32") confirmWindowsUpdateStartup(PATHS.RESOURCES_FOLDER, true);
+          const shouldQuitForRollback = confirmUpdateStartup(true);
           deliverInstall = undefined;
+          if (shouldQuitForRollback) {
+            // 延迟退出让 ready 响应先返回页面，随后交由后台更新助手确认新进程退净再回滚旧版。
+            setTimeout(() => {
+              if (!isClosing) quitApproval.run(true, () => Utils.quit(1));
+            }, 150);
+          }
           return;
         }
         if (connection.remote || connection.multiTenant) {
           // 远端离线不代表本机更新启动失败；安装协议等回到独立运行后再投递。多租户主机的窗口只是网址页面，同样不接收安装协议。
           deliverInstall = undefined;
-          if (process.platform === "win32") confirmWindowsUpdateStartup(PATHS.RESOURCES_FOLDER);
+          confirmUpdateStartup();
           return;
         }
         deliverInstall = request => {
@@ -398,7 +422,7 @@ async function start() {
           deliverInstall(pendingInstalls[0]!);
           pendingInstalls.shift();
         }
-        if (process.platform === "win32") confirmWindowsUpdateStartup(PATHS.RESOURCES_FOLDER);
+        confirmUpdateStartup();
       },
       openDevTools() { mainWindow.webview.openDevTools(); },
       async relaunch() {
@@ -608,6 +632,9 @@ async function start() {
     if (process.platform === "win32") {
       try { confirmWindowsUpdateStartup(PATHS.RESOURCES_FOLDER, true); }
       catch (resultError) { console.error("更新启动结果写入失败：", resultError); }
+    } else if (process.platform === "darwin" && process.env.TOONFLOW_MAC_UPDATER !== "pkg") {
+      try { confirmMacUpdateStartup(PATHS.RESOURCES_FOLDER, true); }
+      catch (resultError) { console.error("macOS 更新启动结果写入失败：", resultError); }
     }
     Utils.quit(1);
   }

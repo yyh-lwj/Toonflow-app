@@ -70,6 +70,12 @@ const syntaxFiles = [
   ...files.filter(path => /^(?:providers|scripts)\/[^/]+\.ts$/.test(path)),
   "appVersion.ts", "apps/server/src/app.ts", "apps/server/src/routes/desktop/diagnostics.ts",
   "apps/server/src/lib/diagnosticsContent.ts", about,
+  // 纳入本次热更新与桌面打包相关文件（仅做零依赖语法转译检查）。
+  "apps/desktop/scripts/packageMacPkg.ts",
+  "apps/desktop/scripts/release.ts",
+  "apps/desktop/src/update/packageDownload.ts",
+  "apps/desktop/src/update/macAppUpdater.ts",
+  "apps/desktop/src/index.ts",
 ];
 const unreadable: string[] = [];
 for (const path of new Set([...files, ...syntaxFiles])) {
