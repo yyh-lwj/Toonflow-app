@@ -1,17 +1,29 @@
 name: Build installers (unsigned)
 
-# 手动触发的双端未签名打包：Windows x64 (.exe) 与 macOS ARM64 (未签名 .pkg)。
-# 不依赖苹果开发者签名证书；原 release.yml / debug.yml 发布流程保持不动。
+# 推送 v* tag 自动触发双端未签名发版：Windows x64 (.exe) 与 macOS ARM64 (.pkg + 无签名 .tar.zst 热更新)。
+# 保留 workflow_dispatch 供按需手动触发；不依赖苹果开发者签名证书，原 release.yml / debug.yml 保持不动。
 
 on:
   push:
-    branches: [master]
-    paths: [".github/workflows/build-installers.yml"]
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       version:
-        description: 包版本号（X.Y.Z），留空使用项目配置
+        description: 包版本号（X.Y.Z），留空读取 appVersion.ts
         type: string
+      platforms:
+        description: 构建目标平台（仅 dual/both 会原子发布正式 Release）
+        type: choice
+        default: both
+        options:
+          - both
+          - windows
+          - macos
+
+concurrency:
+  # 统一发布并发组，防止不同 tag/分支并行发版导致旧版覆盖 latest。
+  group: release-installers
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -22,10 +34,114 @@ defaults:
 
 jobs:
   prepare:
-    name: 确定版本号
+    name: 校验版本与生成变更日志
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.config.outputs.version }}
+      buildWindows: ${{ steps.config.outputs.buildWindows }}
+      buildMacos: ${{ steps.config.outputs.buildMacos }}
+      shouldPublish: ${{ steps.config.outputs.shouldPublish }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # 拉取完整提交与标签历史，用于生成相邻 tag 间的变更日志。
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: 校验版本号并生成变更日志
+        id: config
+        env:
+          eventName: ${{ github.event_name }}
+          refType: ${{ github.ref_type }}
+          refName: ${{ github.ref_name }}
+          inputVersion: ${{ inputs.version }}
+          inputPlatforms: ${{ inputs.platforms || 'both' }}
+        run: |
+          bun -e '
+          import { appendFileSync, readFileSync } from "node:fs";
+          const source = readFileSync("appVersion.ts", "utf8");
+          const match = source.match(/\|\|\s*["'\''](\d+\.\d+\.\d+)["'\'']/);
+          if (!match) throw new Error("无法从 appVersion.ts 解析默认版本号");
+          const defaultVersion = match[1];
+          const eventName = process.env.eventName;
+          const refType = (process.env.refType || "").trim();
+          const refName = (process.env.refName || "").trim();
+          const inputVersion = (process.env.inputVersion || "").trim();
+          let version = defaultVersion;
+          // 推送 tag 与手动 dispatch 选择 tag 均须校验 tag 与 appVersion.ts 一致。
+          if (eventName === "push" || refType === "tag") {
+            if (!/^v\d+\.\d+\.\d+$/.test(refName)) {
+              throw new Error(`发布 tag 必须符合 vX.Y.Z 格式，当前为：${refName}`);
+            }
+            const tagVersion = refName.slice(1);
+            if (tagVersion !== defaultVersion) {
+              throw new Error(`发布 tag (${refName}) 与 appVersion.ts (${defaultVersion}) 不一致`);
+            }
+            version = tagVersion;
+          }
+          if (inputVersion) {
+            const normalized = inputVersion.replace(/^v/, "");
+            if (!/^\d+\.\d+\.\d+$/.test(normalized)) {
+              throw new Error(`手动输入版本号必须为 X.Y.Z 格式，当前为：${inputVersion}`);
+            }
+            if (normalized !== defaultVersion) {
+              throw new Error(`手动输入版本号 (${normalized}) 与 appVersion.ts (${defaultVersion}) 不一致`);
+            }
+            if (refType === "tag" && normalized !== version) {
+              throw new Error(`手动输入版本号 (${normalized}) 与所选 tag (v${version}) 不一致`);
+            }
+            version = normalized;
+          }
+          const platforms = process.env.inputPlatforms || "both";
+          const buildWindows = platforms === "both" || platforms === "windows";
+          const buildMacos = platforms === "both" || platforms === "macos";
+          const shouldPublish = buildWindows && buildMacos;
+          appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            `version=${version}\nbuildWindows=${buildWindows}\nbuildMacos=${buildMacos}\nshouldPublish=${shouldPublish}\n`,
+          );
+          '
+          version="$(grep '^version=' "$GITHUB_OUTPUT" | cut -d= -f2)"
+          tag="v$version"
+          prevTag="$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)"
+          if [ "$prevTag" = "$tag" ]; then prevTag=""; fi
+          {
+            echo "## 更新内容"
+            echo
+            if [ -n "$prevTag" ]; then
+              changes="$(git log "${prevTag}..HEAD" --no-merges --pretty=format:"- %s (%h)" || true)"
+              if [ -n "$changes" ]; then
+                echo "$changes"
+              else
+                echo "- 常规维护与修复"
+              fi
+              echo
+              echo "**完整对比**：https://github.com/${GITHUB_REPOSITORY}/compare/${prevTag}...${tag}"
+            else
+              git log -n 20 --no-merges --pretty=format:"- %s (%h)" || echo "- 首次发布"
+              echo
+            fi
+            echo
+            echo "## 安装与热更新说明"
+            echo
+            echo "- 本次发布为 Windows x64（\`.exe\`）与 macOS ARM64（\`.pkg\`）未签名构建。"
+            echo "- macOS 首次安装如遇系统拦截，请在访达中右键安装包选择「打开」完成安装；后续版本支持应用内热更新。"
+          } > releaseNotes.md
+          cat releaseNotes.md
+      - name: 上传变更日志
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-notes-${{ steps.config.outputs.version }}
+          path: releaseNotes.md
+          if-no-files-found: error
+          retention-days: 14
+
+  gate:
+    name: 静态门禁与回归测试
+    needs: prepare
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,22 +149,17 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
-      - name: 校验版本号
-        id: config
-        env:
-          buildVersion: ${{ inputs.version }}
-        run: |
-          bun -e '
-          import { appendFileSync } from "node:fs";
-          import config from "./electrobun.config.ts";
-          const version = (process.env.buildVersion?.trim() || "2.0.2").replace(/^v/, "");
-          if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("版本号必须为 X.Y.Z");
-          appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
-          '
+      - name: 安装依赖
+        run: bun install --frozen-lockfile
+      - name: 执行静态门禁
+        run: bun run check
+      - name: 执行回归测试
+        run: bun run test:regression
 
   build-windows:
     name: 构建 Windows x64
-    needs: prepare
+    needs: [prepare, gate]
+    if: ${{ needs.prepare.outputs.buildWindows == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 90
     env:
@@ -85,12 +196,24 @@ jobs:
           & "$env:SystemRoot/System32/tar.exe" --version
           bun run release:desktop "$env:appVersion" --auto
           exit $LASTEXITCODE
-      - name: 校验安装包存在
+      - name: 校验 Windows 产物齐全
         env:
-          installerPath: build/desktop/releases/${{ needs.prepare.outputs.version }}/toonflow-${{ needs.prepare.outputs.version }}-Setup.exe
+          releaseDir: build/desktop/releases/${{ needs.prepare.outputs.version }}
         run: |
-          test -s "$installerPath"
-          ls -lh "$installerPath"
+          set -euo pipefail
+          test -s "$releaseDir/toonflow-${appVersion}-Setup.exe"
+          test -s "$releaseDir/stable-win-x64-update.json"
+          test -s "$releaseDir/stable-win-x64-checksum.json"
+          bun -e '
+          import { statSync } from "node:fs";
+          import { join } from "node:path";
+          const dir = process.env.releaseDir!;
+          const manifest = await Bun.file(join(dir, "stable-win-x64-update.json")).json();
+          const archive = manifest?.artifact?.file;
+          if (typeof archive !== "string" || !archive.endsWith(".tar.zst")) throw new Error("Windows 清单缺少有效 tar.zst");
+          if (statSync(join(dir, archive)).size <= 0) throw new Error(`Windows 归档为空：${archive}`);
+          '
+          ls -lh "$releaseDir"
       - name: 上传构建产物
         id: artifact
         uses: actions/upload-artifact@v7
@@ -109,12 +232,13 @@ jobs:
 
   build-macos:
     name: 构建 macOS ARM64
-    needs: prepare
+    needs: [prepare, gate]
+    if: ${{ needs.prepare.outputs.buildMacos == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 90
     env:
       appVersion: ${{ needs.prepare.outputs.version }}
-      # ACT: 未签名构建，electrobun.config.ts 与 packageMacPkg.ts 据此跳过签名与公证。
+      # 未签名构建，electrobun.config.ts 与 packageMacPkg.ts 据此跳过签名与公证并补做 ad-hoc 签名。
       macCodesign: "0"
     steps:
       - uses: actions/checkout@v7
@@ -138,12 +262,35 @@ jobs:
         env:
           TOONFLOW_EXTERNAL_RUNTIME: "1"
         run: bun run release:desktop "$appVersion" --auto
-      - name: 校验安装包存在
+      - name: 校验 macOS 产物与摘要一致
         env:
-          installerPath: build/desktop/releases/macArm64/${{ needs.prepare.outputs.version }}/toonflow-${{ needs.prepare.outputs.version }}-macos-arm64.pkg
+          releaseDir: build/desktop/releases/macArm64/${{ needs.prepare.outputs.version }}
         run: |
-          test -s "$installerPath"
-          ls -lh "$installerPath"
+          set -euo pipefail
+          test -s "$releaseDir/toonflow-${appVersion}-macos-arm64.pkg"
+          test -s "$releaseDir/stable-macos-arm64-update.json"
+          test -s "$releaseDir/stable-macos-arm64-checksum.json"
+          bun -e '
+          import { readdirSync, statSync } from "node:fs";
+          import { join } from "node:path";
+          const dir = process.env.releaseDir!;
+          if (readdirSync(dir).some(name => name.endsWith(".patch"))) {
+            throw new Error("macOS 发布目录不应包含失效的 .patch 文件");
+          }
+          const manifest = await Bun.file(join(dir, "stable-macos-arm64-update.json")).json();
+          const artifact = manifest?.artifact;
+          if (typeof artifact?.file !== "string" || !artifact.file.endsWith(".tar.zst")
+            || !Number.isSafeInteger(artifact.size) || artifact.size <= 0
+            || typeof artifact.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(artifact.sha256)) {
+            throw new Error("macOS 清单缺少有效 artifact.file/size/sha256");
+          }
+          const archivePath = join(dir, artifact.file);
+          if (statSync(archivePath).size !== artifact.size) throw new Error("macOS 归档大小与清单不一致");
+          const digest = new Bun.CryptoHasher("sha256");
+          for await (const chunk of Bun.file(archivePath).stream()) digest.update(chunk);
+          if (digest.digest("hex") !== artifact.sha256) throw new Error("macOS 归档 SHA-256 与清单不一致");
+          '
+          ls -lh "$releaseDir"
       - name: 上传构建产物
         id: artifact
         uses: actions/upload-artifact@v7
@@ -160,45 +307,125 @@ jobs:
         run: |
           printf '[下载 Toonflow %s · %s（未签名）](%s)\n' "$appVersion" "$artifactTarget" "$artifactUrl" >> "$GITHUB_STEP_SUMMARY"
 
-  publish-windows:
-    name: 发布 Windows 资产到 Release（一键升级源）
-    needs: [prepare, build-windows]
+  publish-release:
+    name: 原子发布双端资产到 Release
+    needs: [prepare, build-windows, build-macos]
+    # 仅双端都构建成功时统一通过 Draft 原子发布，防止 /releases/latest 出现单端 404 窗口。
+    if: ${{ needs.prepare.outputs.shouldPublish == 'true' && needs.build-windows.result == 'success' && needs.build-macos.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v7
         with:
-          path: dist
+          path: distWin
           name: toonflow-${{ needs.prepare.outputs.version }}-windowsX64-unsigned
-      - name: 创建或更新 Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          appVersion: ${{ needs.prepare.outputs.version }}
-        run: |
-          ls -lh dist
-          if ! gh release view "v$appVersion" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "v$appVersion" --repo "$GITHUB_REPOSITORY" --title "Toonflow $appVersion" --notes "Windows / macOS 未签名安装包，含一键升级文件。" || gh release view "v$appVersion" --repo "$GITHUB_REPOSITORY" >/dev/null
-          fi
-          gh release upload "v$appVersion" dist/* --repo "$GITHUB_REPOSITORY" --clobber
-          printf '[Release 下载页](https://github.com/%s/releases/tag/v%s)\n' "$GITHUB_REPOSITORY" "$appVersion" >> "$GITHUB_STEP_SUMMARY"
-
-  publish-macos:
-    name: 发布 macOS 资产到 Release（一键升级源）
-    needs: [prepare, build-macos, publish-windows]
-    if: ${{ always() && needs.prepare.result == 'success' && needs.build-macos.result == 'success' }}
-    runs-on: ubuntu-latest
-    steps:
       - uses: actions/download-artifact@v7
         with:
-          path: dist
+          path: distMac
           name: toonflow-${{ needs.prepare.outputs.version }}-macArm64-unsigned
-      - name: 创建或更新 Release
+      - uses: actions/download-artifact@v7
+        with:
+          path: notes
+          name: release-notes-${{ needs.prepare.outputs.version }}
+      - name: 汇总双端资产并原子发布 Release
         env:
           GH_TOKEN: ${{ github.token }}
           appVersion: ${{ needs.prepare.outputs.version }}
         run: |
-          ls -lh dist
-          if ! gh release view "v$appVersion" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "v$appVersion" --repo "$GITHUB_REPOSITORY" --title "Toonflow $appVersion" --notes "Windows / macOS 未签名安装包，含一键升级文件。" || gh release view "v$appVersion" --repo "$GITHUB_REPOSITORY" >/dev/null
+          set -euo pipefail
+          test -s "distWin/toonflow-${appVersion}-Setup.exe"
+          test -s "distWin/stable-win-x64-update.json"
+          test -s "distWin/stable-win-x64-checksum.json"
+          test -s "distMac/toonflow-${appVersion}-macos-arm64.pkg"
+          test -s "distMac/stable-macos-arm64-update.json"
+          test -s "distMac/stable-macos-arm64-checksum.json"
+          test -s "notes/releaseNotes.md"
+
+          rm -rf distAll
+          mkdir -p distAll
+          for file in distWin/* distMac/*; do
+            name="$(basename "$file")"
+            if [ -e "distAll/$name" ]; then
+              echo "双端产物存在同名冲突：$name" >&2
+              exit 1
+            fi
+            cp -- "$file" "distAll/$name"
+          done
+          ls -lh distAll
+
+          tag="v$appVersion"
+          tmpDir="$(mktemp -d)"
+          trap 'rm -rf "$tmpDir"' EXIT
+
+          # 发布前核对远端 tag 指向的提交（解引用附注 tag），防止 tag 错位或移动后误发布。
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" >"$tmpDir/ref.json" 2>"$tmpDir/ref.err"; then
+            objType="$(jq -r '.object.type // empty' "$tmpDir/ref.json")"
+            objSha="$(jq -r '.object.sha // empty' "$tmpDir/ref.json")"
+            while [ "$objType" = "tag" ]; do
+              gh api "repos/${GITHUB_REPOSITORY}/git/tags/${objSha}" >"$tmpDir/tag.json"
+              objType="$(jq -r '.object.type // empty' "$tmpDir/tag.json")"
+              objSha="$(jq -r '.object.sha // empty' "$tmpDir/tag.json")"
+            done
+            if [ "$objType" != "commit" ] || [ "$objSha" != "$GITHUB_SHA" ]; then
+              echo "远端 tag ${tag} 指向 ${objSha}（${objType}），与本次构建提交 ${GITHUB_SHA} 不一致，已拒绝发布。" >&2
+              exit 1
+            fi
+          else
+            if grep -q "HTTP 404" "$tmpDir/ref.err" || grep -qi "Not Found" "$tmpDir/ref.err"; then
+              echo "远端尚无 tag ${tag}，将基于本次构建提交 ${GITHUB_SHA} 创建 Draft Release。"
+            else
+              cat "$tmpDir/ref.err" >&2
+              exit 1
+            fi
           fi
-          gh release upload "v$appVersion" dist/* --repo "$GITHUB_REPOSITORY" --clobber
-          printf '[Release 下载页](https://github.com/%s/releases/tag/v%s)\n' "$GITHUB_REPOSITORY" "$appVersion" >> "$GITHUB_STEP_SUMMARY"
+
+          # 已发布的正式 Release 拒绝 --clobber 覆盖，仅允许新建或续传 Draft。
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft >"$tmpDir/rel.out" 2>"$tmpDir/rel.err"; then
+            isDraft="$(tr -d '[:space:]' <"$tmpDir/rel.out")"
+            if [ "$isDraft" != "true" ]; then
+              echo "Release ${tag} 已是正式发布状态，拒绝使用 --clobber 覆盖线上资产；请提升版本号后重新发布。" >&2
+              exit 1
+            fi
+            echo "检测到 Draft Release ${tag}，继续续传产物。"
+          else
+            if grep -qi "release not found" "$tmpDir/rel.err"; then
+              gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+                --title "Toonflow $appVersion" --notes-file notes/releaseNotes.md
+            else
+              cat "$tmpDir/rel.err" >&2
+              exit 1
+            fi
+          fi
+
+          gh release upload "$tag" distAll/* --repo "$GITHUB_REPOSITORY" --clobber
+
+          # 切换 latest 前比较线上最新正式版本，防止旧版本覆盖 latest。
+          makeLatest=0
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/latest" >"$tmpDir/latest.json" 2>"$tmpDir/latest.err"; then
+            latestTag="$(jq -r '.tag_name // empty' "$tmpDir/latest.json")"
+            if [[ "$latestTag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+              latestVersion="${BASH_REMATCH[1]}"
+              if python3 -c 'import sys; a, b = (tuple(map(int, x.split("."))) for x in sys.argv[1:3]); sys.exit(0 if a > b else 1)' "$appVersion" "$latestVersion"; then
+                makeLatest=1
+              else
+                echo "目标版本 ${tag} 不高于线上 latest (${latestTag})，发布时将不切换 latest。"
+              fi
+            else
+              echo "线上 latest 标签 (${latestTag:-空}) 不符合 vX.Y.Z 格式，发布时将不切换 latest。"
+            fi
+          else
+            if grep -q "HTTP 404" "$tmpDir/latest.err" || grep -qi "Not Found" "$tmpDir/latest.err"; then
+              makeLatest=1
+            else
+              cat "$tmpDir/latest.err" >&2
+              exit 1
+            fi
+          fi
+
+          if [ "$makeLatest" = "1" ]; then
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --target "$GITHUB_SHA" --latest \
+              --title "Toonflow $appVersion" --notes-file notes/releaseNotes.md
+          else
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --target "$GITHUB_SHA" --latest=false \
+              --title "Toonflow $appVersion" --notes-file notes/releaseNotes.md
+          fi
+          printf '[Release 下载页](https://github.com/%s/releases/tag/%s)\n' "$GITHUB_REPOSITORY" "$tag" >> "$GITHUB_STEP_SUMMARY"
