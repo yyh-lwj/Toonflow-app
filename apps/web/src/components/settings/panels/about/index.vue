@@ -267,11 +267,16 @@ const exportingDiagnostics = ref(false);
 async function exportDiagnostics() {
   exportingDiagnostics.value = true;
   try {
-    const { data } = await axios.post<{ data: { fileName: string; content: string } }>("/api/desktop/diagnostics", {}, { timeout: 15000 });
+    // 桌面端 POST 需要通过 desktopRequest 的来源和请求头校验，缺少标记会返回 403。
+    const { data } = await axios.post<{ data: { fileName: string; content: string } }>("/api/desktop/diagnostics", {}, {
+      timeout: 15000, headers: { "x-toonflow-desktop": "1" },
+    });
     // ACT: 不落本地文件，直接打开 GitHub 新建 Issue 页并预填日志，用户点提交后维护者即可查看。
     const title = encodeURIComponent(`诊断日志 ${new Date().toLocaleString("zh-CN")}`);
     const body = encodeURIComponent("```\n" + data.data.content.slice(0, 6000) + "\n```\n\n问题描述（可补充）：");
     window.open(`${repositoryUrl}/issues/new?title=${title}&body=${body}`, "_blank", "noopener,noreferrer");
+  } catch (error) {
+    ElMessage.error(getUpdateError(error));
   } finally {
     exportingDiagnostics.value = false;
   }

@@ -7,6 +7,7 @@ import type { Request, Response, NextFunction } from "express";
 import buildRoute from "@/core";
 import { errorFromCause } from "@/lib/responseFormat";
 import desktopRequest from "@/lib/desktop";
+import { recordTrail } from "@/lib/diagnosticsContent";
 import { getRuntimePlatform } from "@/lib/platform";
 import initializePlugins from "@/utils/plugins/initialize";
 import { languageRequest, setLocaleFallback, translateError, translateMessage } from "@/lib/i18n";
@@ -139,6 +140,13 @@ export async function createApp({
     await buildRoute();
     app.use(logger("dev"));
   }
+  // 在路由改写路径前取无查询串的路径，等响应结束再记录最终状态码，不读取请求体和请求头。
+  app.use("/api", (req, res, next) => {
+    const method = req.method;
+    const path = req.baseUrl + req.path;
+    res.once("finish", () => recordTrail(method, path, res.statusCode));
+    next();
+  });
   app.use(cors());
   app.use(languageRequest);
   const { multiTenantAccess, prepareMultiTenant, moduleParser, moduleHandler } = await import("@/utils/multiTenant/runtime");
