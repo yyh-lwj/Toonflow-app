@@ -199,6 +199,7 @@ function intRange(min: number, max: number): number[] {
 }
 
 // 2026-12-25（2.6.13）：下架 lz-sd2.6flash（wan-3-480p、wan-pro-480p 不在静态表，靠动态目录自动删除）；静态视频 21→20 款。
+// 2026-12-26（2.6.16）：上新 SD 模型 lz-sd2.6（分辨率保留目录原样 720P，maxPrompt 按同类未声明惯例设为 0）；静态视频 20→21 款。
 const MODEL_SPECS: Record<string, ModelSpec> = {
   "seedance-2.0-mini-s2": {
     label: "按条-Seedance-2.0-mini-480",
@@ -419,6 +420,18 @@ const MODEL_SPECS: Record<string, ModelSpec> = {
     maxImages: 10,
     maxPrompt: 8000,
     pricing: {"type": "per_second", "rates": {"720p": 13}},
+  },
+  // 2026-12-26（2.6.16）：上新 SD 模型 lz-sd2.6（按条-SD2.6-720p，series LZ）；分辨率保留目录原样 720P；目录未写提示词上限，按同类惯例设 maxPrompt: 0；参考视频 10/参考音频 10 因开放 API v1 仅接收参考图字段故未写入能力限制。
+  "lz-sd2.6": {
+    label: "按条-SD2.6-720p",
+    resolutions: ["720P"],
+    defaultResolution: "720P",
+    durations: intRange(4, 30),
+    defaultDuration: 4,
+    ratios: ["16:9", "9:16", "1:1", "21:9", "4:3", "3:4"],
+    maxImages: 30,
+    maxPrompt: 0,
+    pricing: {"type": "fixed", "credits": 450},
   },
 };
 
@@ -1475,8 +1488,8 @@ async function pollAndDownloadTask(
 export default {
   id: "chengfengdu",
   label: "乘风渡AI",
-  // 2026-12-26 升版 2.6.14：公开目录在架视频 38→39 款，上新非 SD 模型 wan-pro-s2（按条-快乐wan-15秒，靠动态目录带出）；内置款数不变（21 款 = 20 款 SD 视频 + 1 款图片）
-  version: "2.6.14",
+  // 2026-12-26 升版 2.6.16：公开目录在架视频 39→42 款。静态上新 SD 模型 lz-sd2.6（720P/4-30s 默认4s/fixed 450 积分/参考图 30），并修正 onlySd 正则以保留 lz-sd2.6 / SD2.6；非 SD 上新 kling-4.5-1080、procyon-magi-2、procyon-wan-pro 靠动态目录带出；wan-pro-s2 已下架（不在静态表）；参数变化 maia-kling-4.5-1080p（保留 2.6.15 比例扩充）、muse-video-720-10s（1-60s 整数默认6s+13 种比例）、muse2（末项比例 9:2→9:21）均靠动态目录带出；内置款数 21→22（21 款 SD 视频 + 1 款图片）。
+  version: "2.6.16",
   apiUrl: "https://chengfengdu.icu",
   modelsUrl: "https://chengfengdu.icu/public/api-catalog",
   transformModels(this: ProviderContext, payload: unknown) {
@@ -1540,8 +1553,9 @@ export default {
         });
         continue;
       }
+      // 2026-12-26（2.6.16）：修正 onlySd 正则，支持 sd 后紧跟数字或下划线（如 lz-sd2.6 / SD2.6），同时避免误放 sdxl、sdk、usd 等非 SD 模型。
       if (this.config.onlySd === true && ![item.series, item.id, item.display_name]
-        .some(value => typeof value === "string" && /seedance|seedence|\bsd\b/i.test(value))) continue;
+        .some(value => typeof value === "string" && /seedance|seedence|\bsd(?:\b|[\d_])/i.test(value))) continue;
       if (!id || seenIds.has(id)) continue;
       seenIds.add(id);
       const capabilities = (item.capabilities ?? {}) as Record<string, unknown>;
@@ -1603,9 +1617,9 @@ export default {
     }
     return { data: models };
   },
-  // 2026-12-26（2.6.14）：更新日期同步为 2026-12-26，说明上新 wan-pro-s2 靠动态目录带出；内置款数不变（21 款 = 20 款 SD 视频 + 1 款图片）
+  // 2026-12-26（2.6.16）：更新日期保持 2026-12-26，内置款数 21→22（21 款 SD 视频 + 1 款图片）；记录上新 lz-sd2.6 及 onlySd 正则修正，非 SD 上新 kling-4.5-1080/procyon-magi-2/procyon-wan-pro、下架 wan-pro-s2、参数变更 maia-kling-4.5-1080p（保留 2.6.15）/muse-video-720-10s/muse2 均靠动态目录同步。
   readme:
-    "乘风渡AI 开放 API v1 视频与图片生成供应商（更新日期：2026-12-26）。\n\n- 获取密钥：登录 https://chengfengdu.icu/developers 在控制台自助创建 `cfd_live_...` 格式的 API Key。\n- 模型列表：内置 21 款模型作初始列表，包含 20 款 Seedance (SD) 系列视频模型与 1 款高清生图模型（`gpt-image-2.6-sunburst-s2`，即「gpt-image-2.6-sunburst · 高清生图」），已补齐时长、分辨率、比例与参考图模式；通过「获取模型」按钮可拉取平台当前在架视频模型与该高清生图模型并整体替换列表，下架模型自动删除（开启「只保留 SD 模型」时，该图片模型及其他非 SD 模型会被过滤）；对新拉取的视频模型会自动读取平台实时能力规格进行校验与调用。\n- 支持能力：视频支持文生视频、单图生视频与多图参考生视频；图片新增 `gpt-image-2.6-sunburst · 高清生图`（支持文生图与多图参考生图，提供 1K/2K/4K 三档分辨率、7 种画幅比例，全档统一 1 积分/张按张计费，最多支持 16 张参考图）；同时支持积分余额查询、实时报价（未填提示词或未添加参考图时亦可预估，quote 接口不可用时自动回退本地估价）、异步任务恢复与鉴权成品下载。\n- 注意事项：图片生成当前仅开放 `gpt-image-2.6-sunburst-s2` 这一个高清生图模型，平台其他图片模型与音频生成暂未接入；视频暂不支持参考视频、参考音频与独立尾帧字段；平台生成的成品默认保留 24 小时，任务完成后会自动下载回本地保存。",
+    "乘风渡AI 开放 API v1 视频与图片生成供应商（更新日期：2026-12-26）。\n\n- 获取密钥：登录 https://chengfengdu.icu/developers 在控制台自助创建 `cfd_live_...` 格式的 API Key。\n- 模型列表：内置 22 款模型作初始列表，包含 21 款 Seedance (SD) 系列视频模型与 1 款高清生图模型（`gpt-image-2.6-sunburst-s2`，即「gpt-image-2.6-sunburst · 高清生图」），已补齐时长、分辨率、比例与参考图模式；通过「获取模型」按钮可拉取平台当前在架视频模型与该高清生图模型并整体替换列表，下架模型自动删除（开启「只保留 SD 模型」时，该图片模型及其他非 SD 模型会被过滤）；对新拉取的视频模型会自动读取平台实时能力规格进行校验与调用。\n- 支持能力：视频支持文生视频、单图生视频与多图参考生视频；图片新增 `gpt-image-2.6-sunburst · 高清生图`（支持文生图与多图参考生图，提供 1K/2K/4K 三档分辨率、7 种画幅比例，全档统一 1 积分/张按张计费，最多支持 16 张参考图）；同时支持积分余额查询、实时报价（未填提示词或未添加参考图时亦可预估，quote 接口不可用时自动回退本地估价）、异步任务恢复与鉴权成品下载。\n- 注意事项：图片生成当前仅开放 `gpt-image-2.6-sunburst-s2` 这一个高清生图模型，平台其他图片模型与音频生成暂未接入；视频暂不支持参考视频、参考音频与独立尾帧字段；平台生成的成品默认保留 24 小时，任务完成后会自动下载回本地保存。",
   rules: [
     {
       type: "input",
@@ -1633,7 +1647,7 @@ export default {
       value: false,
     },
   ],
-  // 2026-12-25（2.6.13）：已移除下架的 lz-sd2.6flash；共 21 款（20 款 SD 视频 + 1 款图片）
+  // 2026-12-25（2.6.13）：已移除下架的 lz-sd2.6flash；2026-12-26（2.6.16）：新增 SD 视频 lz-sd2.6（720P，默认4s，参考图30），共 22 款（21 款 SD 视频 + 1 款图片）
   models: [
     {
       "id": "seedance-2.0-mini-s2",
@@ -1813,6 +1827,15 @@ export default {
       "mode": ["text", "singleImage", ["imageReference:10"]],
       "durationResolutionMap": [
         { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+      ]
+    },
+    {
+      "id": "lz-sd2.6",
+      "label": "按条-SD2.6-720p",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:30"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720P"], "ratio": ["16:9", "9:16", "1:1", "21:9", "4:3", "3:4"] }
       ]
     },
     {
