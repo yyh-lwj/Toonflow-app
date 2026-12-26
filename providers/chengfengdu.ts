@@ -1488,8 +1488,8 @@ async function pollAndDownloadTask(
 export default {
   id: "chengfengdu",
   label: "乘风渡AI",
-  // 2026-12-26 升版 2.6.16：公开目录在架视频 39→42 款。静态上新 SD 模型 lz-sd2.6（720P/4-30s 默认4s/fixed 450 积分/参考图 30），并修正 onlySd 正则以保留 lz-sd2.6 / SD2.6；非 SD 上新 kling-4.5-1080、procyon-magi-2、procyon-wan-pro 靠动态目录带出；wan-pro-s2 已下架（不在静态表）；参数变化 maia-kling-4.5-1080p（保留 2.6.15 比例扩充）、muse-video-720-10s（1-60s 整数默认6s+13 种比例）、muse2（末项比例 9:2→9:21）均靠动态目录带出；内置款数 21→22（21 款 SD 视频 + 1 款图片）。
-  version: "2.6.16",
+  // 2026-12-26 升版 2.6.17（22:37 巡检，对比基线 16:37）：公开目录在架视频 42→43 款。上新 wan-pro-s2（按条-快乐wan-15秒，回归上架）与参数变化 maia-kling-4.5-1080p（比例收窄回退 [16:9, 9:16]）均为非 SD 模型，不进静态表，靠 transformModels 与动态目录带出；已核对宿主 provider.ts/schemas.ts、getVideoRatios、parseAspectRatio 与视频节点均兼容 adaptive 比例，无需改动解析逻辑；内置款数不变（22 = 21 款 SD 视频 + 1 款图片），完整保留 gpt-image-2.6-sunburst-s2 与 generateImage。
+  version: "2.6.17",
   apiUrl: "https://chengfengdu.icu",
   modelsUrl: "https://chengfengdu.icu/public/api-catalog",
   transformModels(this: ProviderContext, payload: unknown) {
@@ -1617,7 +1617,7 @@ export default {
     }
     return { data: models };
   },
-  // 2026-12-26（2.6.16）：更新日期保持 2026-12-26，内置款数 21→22（21 款 SD 视频 + 1 款图片）；记录上新 lz-sd2.6 及 onlySd 正则修正，非 SD 上新 kling-4.5-1080/procyon-magi-2/procyon-wan-pro、下架 wan-pro-s2、参数变更 maia-kling-4.5-1080p（保留 2.6.15）/muse-video-720-10s/muse2 均靠动态目录同步。
+  // 2026-12-26（2.6.17）：更新日期保持 2026-12-26，内置款数不变（22 = 21 款 SD 视频 + 1 款图片）；本次上新 wan-pro-s2 回归上架、maia-kling-4.5-1080p 比例收窄至 [16:9, 9:16]，均靠动态目录同步；保留 gpt-image-2.6-sunburst-s2 与 generateImage 不变。
   readme:
     "乘风渡AI 开放 API v1 视频与图片生成供应商（更新日期：2026-12-26）。\n\n- 获取密钥：登录 https://chengfengdu.icu/developers 在控制台自助创建 `cfd_live_...` 格式的 API Key。\n- 模型列表：内置 22 款模型作初始列表，包含 21 款 Seedance (SD) 系列视频模型与 1 款高清生图模型（`gpt-image-2.6-sunburst-s2`，即「gpt-image-2.6-sunburst · 高清生图」），已补齐时长、分辨率、比例与参考图模式；通过「获取模型」按钮可拉取平台当前在架视频模型与该高清生图模型并整体替换列表，下架模型自动删除（开启「只保留 SD 模型」时，该图片模型及其他非 SD 模型会被过滤）；对新拉取的视频模型会自动读取平台实时能力规格进行校验与调用。\n- 支持能力：视频支持文生视频、单图生视频与多图参考生视频；图片新增 `gpt-image-2.6-sunburst · 高清生图`（支持文生图与多图参考生图，提供 1K/2K/4K 三档分辨率、7 种画幅比例，全档统一 1 积分/张按张计费，最多支持 16 张参考图）；同时支持积分余额查询、实时报价（未填提示词或未添加参考图时亦可预估，quote 接口不可用时自动回退本地估价）、异步任务恢复与鉴权成品下载。\n- 注意事项：图片生成当前仅开放 `gpt-image-2.6-sunburst-s2` 这一个高清生图模型，平台其他图片模型与音频生成暂未接入；视频暂不支持参考视频、参考音频与独立尾帧字段；平台生成的成品默认保留 24 小时，任务完成后会自动下载回本地保存。",
   rules: [
