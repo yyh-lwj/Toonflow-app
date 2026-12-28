@@ -201,6 +201,10 @@ function intRange(min: number, max: number): number[] {
 // 2026-12-25（2.6.13）：下架 lz-sd2.6flash（wan-3-480p、wan-pro-480p 不在静态表，靠动态目录自动删除）；静态视频 21→20 款。
 // 2026-12-26（2.6.16）：上新 SD 模型 lz-sd2.6（分辨率保留目录原样 720P，maxPrompt 按同类未声明惯例设为 0）；静态视频 20→21 款。
 // 2026-12-27（2.6.18）：下架 SD 模型 seedance_v2.5_full、seedance_v2.5-s2（保留相近 ID capella-seedance-2.5-full）；静态视频 21→19 款。
+// 2026-12-27（2.6.19）：上新 SD 模型 7 款（seedance2.0-mini-s2、seedance2.5、seedance2.5-flash、seedance2.6-flash、seedance2.6-flash-s2，以及回归上架的 seedance_v2.5_full、seedance_v2.5-s2）；静态视频 19→26 款。
+// 2026-12-28（2.6.20，巡检 2026-12-27 10:37→2026-12-28 03:57）：移除今晚已不在公开目录的 seedance2.5、seedance2.5-flash，静态视频 26→24 款；保留 2.6.19 其余 5 款 SD 及 capella-seedance-2.5-full、seedance-2.6-flash、gpt-image-2.6-sunburst-s2。
+// 非 SD 上新 7 款仅靠 transformModels 动态带出，不进静态表：acrux-kling-4.5-frames、kling-45、magi2、minimax-h3-15s、minimax-h3-30s、wan-pro-720p、wan-pro-s4。
+// 新上新两款非 SD 目录原始参数（仅供注释核对，勿进静态表）：kling-45（按条-Kling-45-剑客-480p-1080p，480p/1080p 默认 480p，3–45 秒默认 45，比例 16:9/9:16/21:9/4:3/3:4/1:1，参考图≤10，pricing_by_resolution 480p=300 积分/1080p=450 积分）；wan-pro-720p（按条—服务-720p-特惠，固定 720p，2–45 秒默认 5，比例 16:9/9:16/4:3/3:4/1:1/21:9，参考图≤50，300 积分/条）。
 const MODEL_SPECS: Record<string, ModelSpec> = {
   "seedance-2.0-mini-s2": {
     label: "按条-Seedance-2.0-mini-480",
@@ -323,7 +327,18 @@ const MODEL_SPECS: Record<string, ModelSpec> = {
     maxPrompt: 15000,
     pricing: {"type": "fixed", "credits": 398},
   },
-  // 2026-12-27（2.6.18）：已删除下架模型 seedance_v2.5_full（按条- 2.5 满参（满血）-长期稳定）；保留相近 ID capella-seedance-2.5-full。
+  // 2026-12-27（2.6.19）：已回归上架 seedance_v2.5_full（按条- sd2.5 满参（满血））；保留相近 ID capella-seedance-2.5-full。
+  "seedance_v2.5_full": {
+    label: "按条- sd2.5 满参（满血）",
+    resolutions: ["720p", "1080p", "2k", "4k"],
+    defaultResolution: "720p",
+    durations: intRange(5, 30),
+    defaultDuration: 30,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxImages: 30,
+    maxPrompt: 45000,
+    pricing: {"type": "per_resolution", "rates": {"720p": 398, "1080p": 580, "2k": 690, "4k": 850}},
+  },
   "capella-seedance-2.5-full": {
     label: "2.5 · 满血满参考稳定",
     resolutions: ["720p"],
@@ -357,7 +372,18 @@ const MODEL_SPECS: Record<string, ModelSpec> = {
     maxPrompt: 0,
     pricing: {"type": "fixed", "credits": 400},
   },
-  // 2026-12-27（2.6.18）：已删除下架模型 seedance_v2.5-s2（按秒-sd- 2.5（满血）官渠原生）。
+  // 2026-12-27（2.6.19）：已回归上架 seedance_v2.5-s2（按秒-sd- 2.5（满血）官渠原生）。
+  "seedance_v2.5-s2": {
+    label: "按秒-sd- 2.5（满血）官渠原生",
+    resolutions: ["720p", "1080p", "4k"],
+    defaultResolution: "720p",
+    durations: intRange(4, 30),
+    defaultDuration: 5,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxImages: 30,
+    maxPrompt: 45000,
+    pricing: {"type": "per_second", "rates": {"720p": 156, "1080p": 379, "4k": 608}},
+  },
   "seedance_v2.6": {
     label: "按条-sd2.6-满血",
     resolutions: ["720p", "1080p", "2k", "4k"],
@@ -413,6 +439,42 @@ const MODEL_SPECS: Record<string, ModelSpec> = {
     maxImages: 30,
     maxPrompt: 0,
     pricing: {"type": "fixed", "credits": 450},
+  },
+  // 2026-12-27（2.6.19）：新增 5 款 SD 视频模型（开放 API v1 仅支持参考图字段，参考视频/音频未写入能力限制；参数与定价以公开目录 capabilities 与 pricing_rule 为准）。
+  // 2026-12-28（2.6.20）：seedance2.5、seedance2.5-flash 已不在公开目录，已移除；保留以下 3 款（连同回归的 seedance_v2.5_full、seedance_v2.5-s2 共 5 款）。
+  "seedance2.0-mini-s2": {
+    label: "按条-Seedance2.0-mini-油条",
+    resolutions: ["720p"],
+    defaultResolution: "720p",
+    durations: intRange(4, 15),
+    defaultDuration: 5,
+    ratios: ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"],
+    maxImages: 10,
+    maxPrompt: 8000,
+    pricing: {"type": "fixed", "credits": 60},
+  },
+  // 注意：seedance2.6-flash（无连字符，固定 720p 按条）与已有 seedance-2.6-flash（带连字符，720p/1080p 按秒）为不同模型。
+  "seedance2.6-flash": {
+    label: "按条-Seedance2.6-flash-720P",
+    resolutions: ["720p"],
+    defaultResolution: "720p",
+    durations: intRange(4, 30),
+    defaultDuration: 4,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxImages: 10,
+    maxPrompt: 8000,
+    pricing: {"type": "fixed", "credits": 290},
+  },
+  "seedance2.6-flash-s2": {
+    label: "按条-Seedance2.6-flash-720/1080",
+    resolutions: ["720p", "1080p"],
+    defaultResolution: "720p",
+    durations: intRange(4, 30),
+    defaultDuration: 5,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxImages: 10,
+    maxPrompt: 8000,
+    pricing: {"type": "per_resolution", "rates": {"720p": 290, "1080p": 550}},
   },
 };
 
@@ -1469,8 +1531,8 @@ async function pollAndDownloadTask(
 export default {
   id: "chengfengdu",
   label: "乘风渡AI",
-  // 2026-12-27 升版 2.6.18（10:37 巡检，对比基线 2026-12-26 22:37）：公开目录在架视频 43→41 款。下架 2 款 SD 视频模型（seedance_v2.5_full、seedance_v2.5-s2），已从静态 MODEL_SPECS 与内置 models 移除；保留相近 ID capella-seedance-2.5-full；内置款数 22→20（19 款 SD 视频 + 1 款图片），完整保留 gpt-image-2.6-sunburst-s2 与 generateImage。
-  version: "2.6.18",
+  // 2026-12-28 升版 2.6.20（03:57 巡检，对比基线 2026-12-27 10:37）：公开目录在架视频 41→53 款（相对基线无下架、无参数变化）。但相对本地 2.6.19（16:37 巡检），seedance2.5、seedance2.5-flash 已不在公开目录（今晚下架），已从静态 MODEL_SPECS 与内置 models 移除；保留其余 5 款 SD（seedance2.0-mini-s2、seedance2.6-flash、seedance2.6-flash-s2、seedance_v2.5_full、seedance_v2.5-s2）及 capella-seedance-2.5-full、seedance-2.6-flash。7 款非 SD 上新靠 transformModels 动态带出（acrux-kling-4.5-frames、kling-45、magi2、minimax-h3-15s、minimax-h3-30s、wan-pro-720p、wan-pro-s4），未进静态表。内置款数 27→25（24 款 SD 视频 + 1 款图片），完整保留 gpt-image-2.6-sunburst-s2 与 generateImage。
+  version: "2.6.20",
   apiUrl: "https://chengfengdu.icu",
   modelsUrl: "https://chengfengdu.icu/public/api-catalog",
   transformModels(this: ProviderContext, payload: unknown) {
@@ -1598,9 +1660,9 @@ export default {
     }
     return { data: models };
   },
-  // 2026-12-27（2.6.18）：更新日期改为 2026-12-27，内置款数 22→20（19 款 SD 视频 + 1 款图片）；下架 seedance_v2.5_full、seedance_v2.5-s2，保留 capella-seedance-2.5-full、gpt-image-2.6-sunburst-s2 与 generateImage 不变。
+  // 2026-12-28（2.6.20）：更新日期改为 2026-12-28，内置款数 27→25（24 款 SD 视频 + 1 款图片）；移除今晚下架的 seedance2.5、seedance2.5-flash，保留其余 5 款 SD、capella-seedance-2.5-full、seedance-2.6-flash、gpt-image-2.6-sunburst-s2 与 generateImage 不变。
   readme:
-    "乘风渡AI 开放 API v1 视频与图片生成供应商（更新日期：2026-12-27）。\n\n- 获取密钥：登录 https://chengfengdu.icu/developers 在控制台自助创建 `cfd_live_...` 格式的 API Key。\n- 模型列表：内置 20 款模型作初始列表，包含 19 款 Seedance (SD) 系列视频模型与 1 款高清生图模型（`gpt-image-2.6-sunburst-s2`，即「gpt-image-2.6-sunburst · 高清生图」），已补齐时长、分辨率、比例与参考图模式；通过「获取模型」按钮可拉取平台当前在架视频模型与该高清生图模型并整体替换列表，下架模型自动删除（开启「只保留 SD 模型」时，该图片模型及其他非 SD 模型会被过滤）；对新拉取的视频模型会自动读取平台实时能力规格进行校验与调用。\n- 支持能力：视频支持文生视频、单图生视频与多图参考生视频；图片新增 `gpt-image-2.6-sunburst · 高清生图`（支持文生图与多图参考生图，提供 1K/2K/4K 三档分辨率、7 种画幅比例，全档统一 1 积分/张按张计费，最多支持 16 张参考图）；同时支持积分余额查询、实时报价（未填提示词或未添加参考图时亦可预估，quote 接口不可用时自动回退本地估价）、异步任务恢复与鉴权成品下载。\n- 注意事项：图片生成当前仅开放 `gpt-image-2.6-sunburst-s2` 这一个高清生图模型，平台其他图片模型与音频生成暂未接入；视频暂不支持参考视频、参考音频与独立尾帧字段；平台生成的成品默认保留 24 小时，任务完成后会自动下载回本地保存。",
+    "乘风渡AI 开放 API v1 视频与图片生成供应商（更新日期：2026-12-28）。\n\n- 获取密钥：登录 https://chengfengdu.icu/developers 在控制台自助创建 `cfd_live_...` 格式的 API Key。\n- 模型列表：内置 25 款模型作初始列表，包含 24 款 Seedance (SD) 系列视频模型与 1 款高清生图模型（`gpt-image-2.6-sunburst-s2`，即「gpt-image-2.6-sunburst · 高清生图」），已补齐时长、分辨率、比例与参考图模式；通过「获取模型」按钮可拉取平台当前在架视频模型与该高清生图模型并整体替换列表，下架模型自动删除（开启「只保留 SD 模型」时，该图片模型及其他非 SD 模型会被过滤）；对新拉取的视频模型会自动读取平台实时能力规格进行校验与调用。\n- 支持能力：视频支持文生视频、单图生视频与多图参考生视频；图片新增 `gpt-image-2.6-sunburst · 高清生图`（支持文生图与多图参考生图，提供 1K/2K/4K 三档分辨率、7 种画幅比例，全档统一 1 积分/张按张计费，最多支持 16 张参考图）；同时支持积分余额查询、实时报价（未填提示词或未添加参考图时亦可预估，quote 接口不可用时自动回退本地估价）、异步任务恢复与鉴权成品下载。\n- 注意事项：图片生成当前仅开放 `gpt-image-2.6-sunburst-s2` 这一个高清生图模型，平台其他图片模型与音频生成暂未接入；视频暂不支持参考视频、参考音频与独立尾帧字段；平台生成的成品默认保留 24 小时，任务完成后会自动下载回本地保存。",
   rules: [
     {
       type: "input",
@@ -1628,7 +1690,7 @@ export default {
       value: false,
     },
   ],
-  // 2026-12-25（2.6.13）：已移除下架的 lz-sd2.6flash；2026-12-26（2.6.16）：新增 SD 视频 lz-sd2.6（720P，默认4s，参考图30）；2026-12-27（2.6.18）：已移除下架的 seedance_v2.5_full、seedance_v2.5-s2（保留 capella-seedance-2.5-full），共 20 款（19 款 SD 视频 + 1 款图片）
+  // 2026-12-25（2.6.13）：已移除下架的 lz-sd2.6flash；2026-12-26（2.6.16）：新增 SD 视频 lz-sd2.6（720P，默认4s，参考图30）；2026-12-27（2.6.18）：已移除下架的 seedance_v2.5_full、seedance_v2.5-s2（保留 capella-seedance-2.5-full）；2026-12-27（2.6.19）：新增 7 款 SD 视频（含回归上架的 seedance_v2.5_full、seedance_v2.5-s2 及 seedance2.0-mini-s2、seedance2.5、seedance2.5-flash、seedance2.6-flash、seedance2.6-flash-s2）；2026-12-28（2.6.20）：移除今晚下架的 seedance2.5、seedance2.5-flash，保留其余 5 款 SD、seedance-2.6-flash 与 capella-seedance-2.5-full，共 25 款（24 款 SD 视频 + 1 款图片）
   models: [
     {
       "id": "seedance-2.0-mini-s2",
@@ -1730,6 +1792,15 @@ export default {
       ]
     },
     {
+      "id": "seedance_v2.5_full",
+      "label": "按条- sd2.5 满参（满血）",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:30"]],
+      "durationResolutionMap": [
+        { "duration": [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p", "1080p", "2k", "4k"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+      ]
+    },
+    {
       "id": "capella-seedance-2.5-full",
       "label": "2.5 · 满血满参考稳定",
       "type": "video",
@@ -1754,6 +1825,15 @@ export default {
       "mode": ["text", "singleImage", ["imageReference:10"]],
       "durationResolutionMap": [
         { "duration": [4, 5, 10, 15, 20, 30], "resolution": ["720p"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+      ]
+    },
+    {
+      "id": "seedance_v2.5-s2",
+      "label": "按秒-sd- 2.5（满血）官渠原生",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:30"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p", "1080p", "4k"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
       ]
     },
     {
@@ -1799,6 +1879,33 @@ export default {
       "mode": ["text", "singleImage", ["imageReference:30"]],
       "durationResolutionMap": [
         { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720P"], "ratio": ["16:9", "9:16", "1:1", "21:9", "4:3", "3:4"] }
+      ]
+    },
+    {
+      "id": "seedance2.0-mini-s2",
+      "label": "按条-Seedance2.0-mini-油条",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:10"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "resolution": ["720p"], "ratio": ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"] }
+      ]
+    },
+    {
+      "id": "seedance2.6-flash",
+      "label": "按条-Seedance2.6-flash-720P",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:10"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+      ]
+    },
+    {
+      "id": "seedance2.6-flash-s2",
+      "label": "按条-Seedance2.6-flash-720/1080",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:10"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p", "1080p"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
       ]
     },
     {
