@@ -618,6 +618,7 @@ const MODEL_SPECS: Record<string, ModelSpec> = /* __MODEL_SPECS_START__ */ {
 // 广场备用单价，按人民币展示。优先读取广场实时公开价。
 // 2026-12-27（3.1.11）：新增 低价-kling-4.5（按次 480p 2 元、1080p 3.5 元）、速刷-seedance-2.6-flash（按次 2.3 元）；标记块内须保持纯 JSON 勿加注释。
 // 2026-12-28（3.1.12）：新增 速刷-happywan（按条 480p 1.6 元、720p 2.2 元，不乘时长）；标记块内须保持纯 JSON 勿加注释。
+// 2026-12-28（3.1.13）：福利款-happywan 降价（按条 480p 3.5→3 元、720p 4.2→4 元，1080p 5 元不变）；标记块内须保持纯 JSON 勿加注释。
 const FALLBACK_PRICING: Record<string, FallbackPricingEntry> = /* __FALLBACK_PRICING_START__ */ {
   "上新-seedence-2.5-720": {
     "unit": "request",
@@ -792,8 +793,8 @@ const FALLBACK_PRICING: Record<string, FallbackPricingEntry> = /* __FALLBACK_PRI
   "福利款-happywan": {
     "unit": "request",
     "byResolution": {
-      "480p": 3.5,
-      "720p": 4.2,
+      "480p": 3,
+      "720p": 4,
       "1080p": 5
     }
   },
@@ -1433,8 +1434,8 @@ async function pollAndDownloadVideo(ctx: ProviderContext, apiKey: string, taskId
 export default {
   id: "yunhuiApi",
   label: "云绘API",
-  // 2026-12-28 升版 3.1.12：同步广场 38→39 款变动（上新 速刷-happywan，内置 37→38 款）
-  version: "3.1.12",
+  // 2026-12-28 升版 3.1.13：福利款-happywan 降价（按条 480p 3.5→3 元、720p 4.2→4 元，1080p 5 元不变）；款数不变（内置 38 / 广场 39）
+  version: "3.1.13",
   apiUrl: "https://ai.yunhuiart.cn",
   modelsUrl: "https://ai.yunhuiart.cn/v1/models?type=video",
 
