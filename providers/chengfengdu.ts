@@ -153,7 +153,7 @@ interface DynamicCatalogCache {
 }
 
 const BASE_URL = "https://chengfengdu.icu";
-const SUPPORTED_IMAGE_MODEL_ID = "gpt-image-2.6-sunburst-s2";
+// 2026-12-29（2.6.25）：移除单模型常量 SUPPORTED_IMAGE_MODEL_ID，改为统一以 IMAGE_MODEL_SPECS 为准支持多款图片模型
 const DEFAULT_IMAGE_SIZES = ["1K", "2K", "4K"] as const;
 const DEFAULT_IMAGE_RATIOS = ["1:1", "3:2", "2:3", "16:9", "9:16", "4:3", "3:4"] as const;
 const MAX_IMAGE_BATCH_N = 10;
@@ -177,7 +177,7 @@ const DYNAMIC_CATALOG_TTL_MS = 5 * 60 * 1000;
 let dynamicCatalogCache: DynamicCatalogCache | null = null;
 
 const IMAGE_MODEL_SPECS: Record<string, ImageModelSpec> = {
-  [SUPPORTED_IMAGE_MODEL_ID]: {
+  "gpt-image-2.6-sunburst-s2": {
     label: "gpt-image-2.6-sunburst · 高清生图",
     sizes: DEFAULT_IMAGE_SIZES,
     defaultSize: "1K",
@@ -188,7 +188,30 @@ const IMAGE_MODEL_SPECS: Record<string, ImageModelSpec> = {
     defaultDuration: 5,
     pricing: { type: "fixed", credits: 1 },
   },
+  // 2026-12-29（2.6.25）：新增图片模型 Seedream 5.5（achernar-seedream-5.5），
+  // 参数以平台公开目录 capabilities 为准：max_images 为 4（描述文案写 10 张，以 capabilities 的 4 为准）、max_prompt 20000；
+  // 价格按分辨率分档（pricing_rule type=tier）：1K=4、2K=8、4K=12 积分/张；defaultDuration 沿用 5。
+  "achernar-seedream-5.5": {
+    label: "Seedream 5.5",
+    sizes: DEFAULT_IMAGE_SIZES,
+    defaultSize: "1K",
+    ratios: ["1:1", "16:9", "9:16", "3:2", "2:3", "5:4", "4:5", "21:9", "9:21"],
+    defaultRatio: "1:1",
+    maxImages: 4,
+    maxPrompt: 20000,
+    defaultDuration: 5,
+    pricing: { type: "per_resolution", rates: { "1K": 4, "2K": 8, "4K": 12 } },
+  },
 };
+
+// 2026-12-29（2.6.25）：统一从 IMAGE_MODEL_SPECS 判断并格式化受支持的图片模型集合，避免单模型硬编码与原型键误判
+function isSupportedImageModelId(id: string): boolean {
+  return Object.prototype.hasOwnProperty.call(IMAGE_MODEL_SPECS, id);
+}
+
+function formatSupportedImageModelIds(): string {
+  return Object.keys(IMAGE_MODEL_SPECS).join("、");
+}
 
 function intRange(min: number, max: number): number[] {
   const list: number[] = [];
@@ -698,8 +721,12 @@ function parseCatalogEntryToSpec(item: Record<string, unknown>): ModelSpec | nul
   };
 }
 
-function parseCatalogEntryToImageSpec(item: Record<string, unknown>): ImageModelSpec {
-  const fallback = IMAGE_MODEL_SPECS[SUPPORTED_IMAGE_MODEL_ID];
+// 2026-12-29（2.6.25）：按模型 ID 从 IMAGE_MODEL_SPECS 选取对应静态规格作为回退，避免多图片模型共用 sunburst 默认值
+function parseCatalogEntryToImageSpec(item: Record<string, unknown>, modelId?: string): ImageModelSpec {
+  const resolvedId = (modelId ?? (typeof item.id === "string" ? item.id : "")).trim();
+  const fallback =
+    (isSupportedImageModelId(resolvedId) ? IMAGE_MODEL_SPECS[resolvedId] : undefined) ??
+    IMAGE_MODEL_SPECS["gpt-image-2.6-sunburst-s2"];
   const label =
     typeof item.display_name === "string" && item.display_name.trim()
       ? item.display_name.trim()
@@ -806,8 +833,9 @@ async function fetchDynamicCatalog(
       typeof item.display_name === "string" && item.display_name.trim()
         ? item.display_name.trim()
         : id;
-    if (modality === "image" && id === SUPPORTED_IMAGE_MODEL_ID) {
-      imageSpecs[id] = parseCatalogEntryToImageSpec(item);
+    // 2026-12-29（2.6.25）：放行 IMAGE_MODEL_SPECS 中登记的全部图片模型，按各自模型规格回退解析
+    if (modality === "image" && isSupportedImageModelId(id)) {
+      imageSpecs[id] = parseCatalogEntryToImageSpec(item, id);
       continue;
     }
     if (modality !== "video") {
@@ -840,7 +868,7 @@ async function getModelSpec(
     return staticSpec;
   }
 
-  const staticImageSpec = IMAGE_MODEL_SPECS[modelId];
+  const staticImageSpec = isSupportedImageModelId(modelId) ? IMAGE_MODEL_SPECS[modelId] : undefined;
   if (staticImageSpec) {
     throw new Error(`模型「${staticImageSpec.label}」是图片模型，请使用图片生成节点调用`);
   }
@@ -871,7 +899,7 @@ async function getImageModelSpec(
     throw new Error("请选择图片模型");
   }
 
-  const staticImageSpec = IMAGE_MODEL_SPECS[cleanId];
+  const staticImageSpec = isSupportedImageModelId(cleanId) ? IMAGE_MODEL_SPECS[cleanId] : undefined;
   if (staticImageSpec) {
     return staticImageSpec;
   }
@@ -895,7 +923,7 @@ async function getImageModelSpec(
     if (unsupported) {
       if (unsupported.modality === "image") {
         throw new Error(
-          `模型「${unsupported.label}」暂未开放接入，当前图片生成仅支持 ${SUPPORTED_IMAGE_MODEL_ID}`,
+          `模型「${unsupported.label}」暂未开放接入，当前图片生成仅支持 ${formatSupportedImageModelIds()}`,
         );
       }
       throw new Error(
@@ -912,7 +940,7 @@ async function getImageModelSpec(
     }
   }
 
-  throw new Error(`不支持的图片模型：${cleanId}（当前仅支持 ${SUPPORTED_IMAGE_MODEL_ID}）`);
+  throw new Error(`不支持的图片模型：${cleanId}（当前仅支持 ${formatSupportedImageModelIds()}）`);
 }
 
 function estimateImageUnitCredits(spec: ImageModelSpec, size?: string): number {
@@ -924,6 +952,20 @@ function estimateImageUnitCredits(spec: ImageModelSpec, size?: string): number {
     if (value !== undefined) return value;
   }
   return 1;
+}
+
+// 2026-12-29（2.6.25）：按模型计费规则生成图片报价说明，区分固定同价与按分辨率分档计价
+function formatImagePricingNote(
+  spec: ImageModelSpec,
+  size: string,
+  unitCredits: number,
+  count: number,
+): string {
+  const baseNote =
+    spec.pricing.type === "per_resolution"
+      ? `按分辨率分档计费（当前 ${size}：${unitCredits} 积分/张）`
+      : `1K/2K/4K 同价（${unitCredits} 积分/张），按张计费`;
+  return count > 1 ? `${baseNote}，共 ${count} 张将逐张提交生成` : baseNote;
 }
 
 function applySpecConstraints(
@@ -1559,7 +1601,8 @@ export default {
   // 2026-12-28 升版 2.6.22（未推送中间状态，16:37 巡检，已被 2.6.23 取代）：当时 52 款及相关回归/扩档状态已翻转，详见下方 2.6.23 净变化说明。
   // 2026-12-28 升版 2.6.23（未推送中间状态，22:37 巡检，已被 2.6.24 取代）：当时公开目录 50 款（seedance2.5-flash 回归加回静态表、cfd-wan-pro 上新、lz-wan-pro-h / maia-kling-4.5-1080p 下架、lz-wan-pro-480p 与 wan-pro-s3 改上限）；当时记为参数变化的 procyon-wan-pro 已于 2.6.24 下架。
   // 2026-12-29 升版 2.6.24（04:37 巡检、04:38 复核，叠加于未推送 2.6.23 之上，相对远程 2.6.21 基线净状态）：公开目录在架视频 50→47 款。本轮下架 3 款非 SD（acrux-kling-4.5-frames、procyon-magi-2、procyon-wan-pro；procyon-wan-pro 相对远程 2.6.21 基线为下架而非参数变化）、参数变化 1 款非 SD（kling4.5-preview 参考图上限 max_images 2→9），均不在静态 MODEL_SPECS / 内置 models，已核对 transformModels 无写死白名单或回退表残留，均靠动态目录自动生效。内置款数仍 26（25 款 SD 视频 + 1 款图片），完整保留 gpt-image-2.6-sunburst-s2、generateImage、seedance2.5-flash、capella-seedance-2.5-full 与 seedance-2.6-flash。
-  version: "2.6.24",
+  // 2026-12-29 升版 2.6.25：新增图片模型 Seedream 5.5（achernar-seedream-5.5），将图片模型判断改为基于 IMAGE_MODEL_SPECS 的通用集合逻辑；内置款数 26→27（25 款 SD 视频 + 2 款图片），视频模型逻辑不变。
+  version: "2.6.25",
   apiUrl: "https://chengfengdu.icu",
   modelsUrl: "https://chengfengdu.icu/public/api-catalog",
   transformModels(this: ProviderContext, payload: unknown) {
@@ -1576,13 +1619,15 @@ export default {
       const item = raw as Record<string, unknown>;
       if (!item || typeof item !== "object") continue;
       const id = typeof item.id === "string" ? item.id.trim() : "";
-      const isTargetImage = item.modality === "image" && id === SUPPORTED_IMAGE_MODEL_ID;
+      // 2026-12-29（2.6.25）：动态目录同时放行 IMAGE_MODEL_SPECS 中的全部图片模型，其余图片模型仍过滤；
+      // onlySd 开启时全部图片模型都会被过滤，fallback 按模型 ID 选取对应规格。
+      const isTargetImage = item.modality === "image" && isSupportedImageModelId(id);
       if (item.modality !== "video" && !isTargetImage) continue;
       if (isTargetImage) {
         if (this.config.onlySd === true) continue;
         if (!id || seenIds.has(id)) continue;
         seenIds.add(id);
-        const fallback = IMAGE_MODEL_SPECS[SUPPORTED_IMAGE_MODEL_ID];
+        const fallback = IMAGE_MODEL_SPECS[id];
         const capabilities = (item.capabilities ?? {}) as Record<string, unknown>;
         const imageSizes = cleanStrings(capabilities.resolutions);
         const imageRatios = cleanStrings(capabilities.ratios);
@@ -1692,8 +1737,9 @@ export default {
   // 2026-12-28（2.6.22，未推送中间状态，已被 2.6.23 取代）：曾记录 52 款，现已按 22:37 净变化修正。
   // 2026-12-28（2.6.23，未推送中间状态，已被 2.6.24 取代）：曾记录公开目录在架视频 50 款，其中 procyon-wan-pro 现已下架。
   // 2026-12-29（2.6.24）：以 04:37 / 04:38 巡检净状态为准（公开目录在架视频 47 款，更新日期 2026-12-29）；内置仍 26 款（25 款 SD 视频 + 1 款图片）。本轮非 SD 下架 3 款（acrux-kling-4.5-frames、procyon-magi-2、procyon-wan-pro）与参数变化 1 款（kling4.5-preview max_images 2→9）均靠 transformModels 动态目录生效。
+  // 2026-12-29（2.6.25）：readme 更新为内置 27 款（25 款 SD 视频 + 2 款图片），补写新增 Seedream 5.5（achernar-seedream-5.5）参数与分档计价说明。
   readme:
-    "乘风渡AI 开放 API v1 视频与图片生成供应商（更新日期：2026-12-29，公开目录在架视频 47 款）。\n\n- 获取密钥：登录 https://chengfengdu.icu/developers 在控制台自助创建 `cfd_live_...` 格式的 API Key。\n- 模型列表：内置 26 款模型作初始列表，包含 25 款 Seedance (SD) 系列视频模型与 1 款高清生图模型（`gpt-image-2.6-sunburst-s2`，即「gpt-image-2.6-sunburst · 高清生图」），已补齐时长、分辨率、比例与参考图模式；通过「获取模型」按钮可拉取平台当前在架视频模型（截至 2026-12-29 04:37 巡检共 47 款，含非 SD 动态上新 `cfd-wan-pro`、`kling4.5-preview` 参考图上限已升至 9 张）与该高清生图模型并整体替换列表，下架模型（如本轮 `acrux-kling-4.5-frames`、`procyon-magi-2`、`procyon-wan-pro`）自动删除（开启「只保留 SD 模型」时，该图片模型及其他非 SD 模型会被过滤）；对新拉取的视频模型会自动读取平台实时能力规格进行校验与调用。\n- 支持能力：视频支持文生视频、单图生视频与多图参考生视频；图片新增 `gpt-image-2.6-sunburst · 高清生图`（支持文生图与多图参考生图，提供 1K/2K/4K 三档分辨率、7 种画幅比例，全档统一 1 积分/张按张计费，最多支持 16 张参考图）；同时支持积分余额查询、实时报价（未填提示词或未添加参考图时亦可预估，quote 接口不可用时自动回退本地估价）、异步任务恢复与鉴权成品下载。\n- 注意事项：图片生成当前仅开放 `gpt-image-2.6-sunburst-s2` 这一个高清生图模型，平台其他图片模型与音频生成暂未接入；视频暂不支持参考视频、参考音频与独立尾帧字段；平台生成的成品默认保留 24 小时，任务完成后会自动下载回本地保存。",
+    "乘风渡AI 开放 API v1 视频与图片生成供应商（更新日期：2026-12-29，公开目录在架视频 47 款）。\n\n- 获取密钥：登录 https://chengfengdu.icu/developers 在控制台自助创建 `cfd_live_...` 格式的 API Key。\n- 模型列表：内置 27 款模型作初始列表，包含 25 款 Seedance (SD) 系列视频模型与 2 款图片生成模型（`gpt-image-2.6-sunburst-s2` 即「gpt-image-2.6-sunburst · 高清生图」，以及新增 `achernar-seedream-5.5` 即「Seedream 5.5」），已补齐时长、分辨率、比例与参考图模式；通过「获取模型」按钮可拉取平台当前在架视频模型（截至 2026-12-29 04:37 巡检共 47 款，含非 SD 动态上新 `cfd-wan-pro`、`kling4.5-preview` 参考图上限已升至 9 张）与上述 2 款图片模型并整体替换列表，下架模型（如本轮 `acrux-kling-4.5-frames`、`procyon-magi-2`、`procyon-wan-pro`）自动删除（开启「只保留 SD 模型」时，这两款图片模型及其他非 SD 模型会被过滤）；对新拉取的视频模型会自动读取平台实时能力规格进行校验与调用。\n- 支持能力：视频支持文生视频、单图生视频与多图参考生视频；图片支持两款模型：① `gpt-image-2.6-sunburst · 高清生图`（支持文生图与多图参考生图，1K/2K/4K 三档分辨率、7 种画幅比例，全档统一 1 积分/张按张计费，最多 16 张参考图、提示词上限 12000 字符）；② 新增 `Seedream 5.5`（`achernar-seedream-5.5`，支持文生图与参考图生图，1K/2K/4K 三档分辨率默认 1K、9 种画幅比例 1:1/16:9/9:16/3:2/2:3/5:4/4:5/21:9/9:21，按分辨率分档计价：1K=4 积分/张、2K=8 积分/张、4K=12 积分/张，最多 4 张参考图以目录 capabilities 为准、提示词上限 20000 字符）；同时支持积分余额查询、实时报价（未填提示词或未添加参考图时亦可预估，quote 接口不可用时自动回退本地估价）、异步任务恢复与鉴权成品下载。\n- 注意事项：图片生成当前开放 `gpt-image-2.6-sunburst-s2` 与 `achernar-seedream-5.5` 两款模型，平台其他图片模型与音频生成暂未接入；视频暂不支持参考视频、参考音频与独立尾帧字段；平台生成的成品默认保留 24 小时，任务完成后会自动下载回本地保存。",
   rules: [
     {
       type: "input",
@@ -1721,7 +1767,7 @@ export default {
       value: false,
     },
   ],
-  // 2026-12-25（2.6.13）：已移除下架的 lz-sd2.6flash；2026-12-26（2.6.16）：新增 SD 视频 lz-sd2.6（720P，默认4s，参考图30）；2026-12-27（2.6.18）：已移除下架的 seedance_v2.5_full、seedance_v2.5-s2（保留 capella-seedance-2.5-full）；2026-12-27（2.6.19）：新增 7 款 SD 视频（含回归上架的 seedance_v2.5_full、seedance_v2.5-s2 及 seedance2.0-mini-s2、seedance2.5、seedance2.5-flash、seedance2.6-flash、seedance2.6-flash-s2）；2026-12-28（2.6.20）：移除今晚下架的 seedance2.5、seedance2.5-flash，保留其余 5 款 SD、seedance-2.6-flash 与 capella-seedance-2.5-full，共 25 款（24 款 SD 视频 + 1 款图片）；2026-12-28（2.6.21）：本次巡检下架 3 款与参数变化 3 款均为非 SD、不在本内置数组中，内置款数仍 25（24 款 SD 视频 + 1 款图片）；2026-12-28（2.6.22，未推送中间状态，已被 2.6.23 取代）：当时内置款数仍 25；2026-12-28（2.6.23，未推送中间状态，已被 2.6.24 取代）：seedance2.5-flash 回归上架并加回本内置数组（数组内须保持纯 JSON 勿加注释），其余上新/下架/参数变化均为非 SD，内置款数 25→26（25 款 SD 视频 + 1 款图片）；2026-12-29（2.6.24）：本轮下架 3 款与参数变化 1 款均为非 SD、不在本内置数组中，内置款数仍 26（25 款 SD 视频 + 1 款图片）。
+  // 2026-12-25（2.6.13）：已移除下架的 lz-sd2.6flash；2026-12-26（2.6.16）：新增 SD 视频 lz-sd2.6（720P，默认4s，参考图30）；2026-12-27（2.6.18）：已移除下架的 seedance_v2.5_full、seedance_v2.5-s2（保留 capella-seedance-2.5-full）；2026-12-27（2.6.19）：新增 7 款 SD 视频（含回归上架的 seedance_v2.5_full、seedance_v2.5-s2 及 seedance2.0-mini-s2、seedance2.5、seedance2.5-flash、seedance2.6-flash、seedance2.6-flash-s2）；2026-12-28（2.6.20）：移除今晚下架的 seedance2.5、seedance2.5-flash，保留其余 5 款 SD、seedance-2.6-flash 与 capella-seedance-2.5-full，共 25 款（24 款 SD 视频 + 1 款图片）；2026-12-28（2.6.21）：本次巡检下架 3 款与参数变化 3 款均为非 SD、不在本内置数组中，内置款数仍 25（24 款 SD 视频 + 1 款图片）；2026-12-28（2.6.22，未推送中间状态，已被 2.6.23 取代）：当时内置款数仍 25；2026-12-28（2.6.23，未推送中间状态，已被 2.6.24 取代）：seedance2.5-flash 回归上架并加回本内置数组（数组内须保持纯 JSON 勿加注释），其余上新/下架/参数变化均为非 SD，内置款数 25→26（25 款 SD 视频 + 1 款图片）；2026-12-29（2.6.24）：本轮下架 3 款与参数变化 1 款均为非 SD、不在本内置数组中，内置款数仍 26（25 款 SD 视频 + 1 款图片）；2026-12-29（2.6.25）：新增图片模型 achernar-seedream-5.5（Seedream 5.5，数组内保持纯 JSON 勿加注释），内置款数 26→27（25 款 SD 视频 + 2 款图片）。
   models: [
     {
       "id": "seedance-2.0-mini-s2",
@@ -1955,6 +2001,14 @@ export default {
       "mode": ["text", "multiReference"],
       "imageSizes": ["1K", "2K", "4K"],
       "imageRatios": ["1:1", "3:2", "2:3", "16:9", "9:16", "4:3", "3:4"]
+    },
+    {
+      "id": "achernar-seedream-5.5",
+      "label": "Seedream 5.5",
+      "type": "image",
+      "mode": ["text", "multiReference"],
+      "imageSizes": ["1K", "2K", "4K"],
+      "imageRatios": ["1:1", "16:9", "9:16", "3:2", "2:3", "5:4", "4:5", "21:9", "9:21"]
     }
   ],
 
@@ -2014,7 +2068,7 @@ export default {
       if (!modelId) {
         return null;
       }
-      const spec = IMAGE_MODEL_SPECS[modelId];
+      const spec = isSupportedImageModelId(modelId) ? IMAGE_MODEL_SPECS[modelId] : undefined;
       if (!spec) {
         return null;
       }
@@ -2129,10 +2183,7 @@ export default {
                   : NaN;
             if (Number.isFinite(unitCredits)) {
               const totalCredits = unitCredits * count;
-              const pricingNote =
-                count > 1
-                  ? `1K/2K/4K 同价（${unitCredits} 积分/张），按张计费，共 ${count} 张将逐张提交生成`
-                  : `1K/2K/4K 同价（${unitCredits} 积分/张），按张计费`;
+              const pricingNote = formatImagePricingNote(spec, size, unitCredits, count);
               const quoteTips = [pricingNote, ...tipParts];
               if (
                 typeof quote.balance_credits === "number" &&
@@ -2154,10 +2205,7 @@ export default {
 
       const unitCredits = estimateImageUnitCredits(spec, size);
       const totalCredits = unitCredits * count;
-      const pricingNote =
-        count > 1
-          ? `1K/2K/4K 同价（${unitCredits} 积分/张），按张计费，共 ${count} 张将逐张提交生成`
-          : `1K/2K/4K 同价（${unitCredits} 积分/张），按张计费`;
+      const pricingNote = formatImagePricingNote(spec, size, unitCredits, count);
       const fallbackTips = [pricingNote, ...tipParts];
       if (!apiKey) {
         fallbackTips.push("配置 API Key 后可实时校验最新锁价与余额");
