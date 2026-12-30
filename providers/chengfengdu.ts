@@ -288,6 +288,16 @@ function intRange(min: number, max: number): number[] {
 //     ③ seedance_v2.6：维持 2.6.30 改动不变（[720p,1080p]、默认时长 5、rates 720p=500/1080p=700；pricing_rule.map 仍列 2k/4k 但 capabilities 与 pricing_by_resolution 只有 720p/1080p，以后者为准）。
 //     ④ wan-pro-s3（非 SD）：显示名已改为「按条-快乐Wan-特惠-赶紧冲」（2.6.30 已记录，靠动态目录生效）。
 //   - 完整保留两款图片模型 gpt-image-2.6-sunburst-s2、achernar-seedream-5.5 与 generateImage。
+// 2026-12-30（2.6.32，巡检 22:37 / 22:38 二次复核一致，相对基线 2026-12-30 16:38）：公开目录在架视频 48→49 款，静态 MODEL_SPECS 25→26 款，内置 models 27→28 款（26 款 SD 视频 + 2 款图片）。
+//   - 上新 2 款 SD（已加入静态 MODEL_SPECS 与内置 models；开放 API v1 仅接收参考图字段，参考视频/音频上限不写入能力限制）：
+//     ① seedance-2.6-pro「按条-Seedance2.6-720/1080P-同价，特惠速刷」：720p/1080p 默认 720p，时长档位 [4,5,10,15,20,30] 默认 15（以 capabilities options 为准），比例 16:9/9:16/4:3/3:4/1:1/21:9/adaptive，maxImages 30（目录参考视频/音频各≤10），maxPrompt 10000，pricing per_resolution 720p=290、1080p=290。
+//     ② seedance-2.6-1080p「按条-seedance-2.6-1080P」：固定 1080p，时长档位 [4,5,10,15,20,29] 默认 15（以 capabilities options 为准；描述写 4–29 任意整数与 options 不一致），比例 16:9/9:16/1:1/adaptive，maxImages 9（目录不支持参考视频/音频），maxPrompt 15000，pricing fixed 350 积分。
+//   - 下架 1 款 SD（已从静态 MODEL_SPECS 与内置 models 移除）：seedance_v2.5「按条- 2.5（满血）」（16:37 刚上新本轮下架；注意与在架 seedance_v2.5_full、seedance_v2.5-s2、seedance2.5-s2 是不同模型，后三者保留）。
+//   - 参数变化 1 款 SD：seedance_v2.6「按条-sd2.6-满血」分辨率恢复 [720p,1080p,2k,4k]（2.6.30/2.6.31 曾收窄为 720p/1080p），时长 4–30 整数默认 5 不变，pricing per_resolution rates 更新为 720p=500、1080p=700、2k=1092、4k=1706（本轮 capabilities、pricing_by_resolution、pricing_rule.map 三处一致）。
+//   - 非 SD 动态变化 3 款（不进静态表/内置 models，核对无写死白名单/回退表残留，靠 transformModels 动态目录生效）：
+//     ① muse-line-a「按秒-Muse Video 2-特价」：时长改为档位 [5,10,15,20,30,45,60] 默认 10（720p/1080p 两档同），比例新增 21:9（现 16:9/9:16/1:1/4:3/3:4/21:9）。
+//     ② veo-3.1-lite-line-a「按条-Veo 3.1 Lite」与 veo-3.1-lite-hd-line-a「按条-Veo 3.1 Lite HD」：比例收窄为 [16:9,9:16]，参考图上限 9→3，参考视频/音频上限 3→0。
+//   - 完整保留两款图片模型 gpt-image-2.6-sunburst-s2、achernar-seedream-5.5 与 generateImage。
 const MODEL_SPECS: Record<string, ModelSpec> = {
   "seedance-2.0-mini-s2": {
     label: "按条-Seedance-2.0-mini-480",
@@ -471,17 +481,18 @@ const MODEL_SPECS: Record<string, ModelSpec> = {
     maxPrompt: 45000,
     pricing: {"type": "per_second", "rates": {"720p": 170, "1080p": 390, "4k": 849}},
   },
-  // 2026-12-30（2.6.30 未推送中间状态，2.6.31 维持不变）：按 capabilities 与 pricing_by_resolution 收窄分辨率 [720p,1080p]（删 2k 与异常 4k=11），默认时长 30→5（时长 4–30 不变；pricing_rule.map 仍列 2k/4k，但 capabilities 与 pricing_by_resolution 只有 720p/1080p，以后者为准）。
+  // 2026-12-30（2.6.30 未推送中间状态，2.6.31 曾维持 720p/1080p）：曾收窄为 [720p,1080p]（删 2k 与异常 4k=11），默认时长 30→5。
+  // 2026-12-30（2.6.32）：分辨率恢复 [720p,1080p,2k,4k]，时长 4–30 整数默认 5 不变，pricing rates 更新为 720p=500、1080p=700、2k=1092、4k=1706（本轮 capabilities、pricing_by_resolution、pricing_rule.map 三处一致）。
   "seedance_v2.6": {
     label: "按条-sd2.6-满血",
-    resolutions: ["720p", "1080p"],
+    resolutions: ["720p", "1080p", "2k", "4k"],
     defaultResolution: "720p",
     durations: intRange(4, 30),
     defaultDuration: 5,
     ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
     maxImages: 30,
     maxPrompt: 0,
-    pricing: {"type": "per_resolution", "rates": {"720p": 500, "1080p": 700}},
+    pricing: {"type": "per_resolution", "rates": {"720p": 500, "1080p": 700, "2k": 1092, "4k": 1706}},
   },
   "seedance-2.0-mini": {
     label: "Seedance 2.0 Mini",
@@ -517,7 +528,7 @@ const MODEL_SPECS: Record<string, ModelSpec> = {
     pricing: {"type": "per_second", "rates": {"720p": 13}},
   },
   // 2026-12-27（2.6.19）：新增 5 款 SD 视频模型（开放 API v1 仅支持参考图字段，参考视频/音频未写入能力限制；参数与定价以公开目录 capabilities 与 pricing_rule 为准）。
-  // 2026-12-28（2.6.20）：seedance2.5、seedance2.5-flash 当时不在公开目录曾移除；2026-12-28（2.6.23）：seedance2.5-flash 回归上架并加回静态表；2026-12-29（2.6.27）：seedance2.5 回归上架并加回静态表，同时上新 sd2.5-4.9-720p、seedance2.5-s2；2026-12-29（2.6.28）：下架 lz-sd2.6、lz-sd2.6-s2、seedance2.5-flash、seedance2.6-flash-s2；2026-12-30（2.6.29）：下架 seedance2.0-mini-s2；2026-12-30（2.6.31）：下架移除 seedance2.5，回归加回 seedance2.0-mini-s2（无「-油条」后缀），新增 seedance_v2.5。
+  // 2026-12-28（2.6.20）：seedance2.5、seedance2.5-flash 当时不在公开目录曾移除；2026-12-28（2.6.23）：seedance2.5-flash 回归上架并加回静态表；2026-12-29（2.6.27）：seedance2.5 回归上架并加回静态表，同时上新 sd2.5-4.9-720p、seedance2.5-s2；2026-12-29（2.6.28）：下架 lz-sd2.6、lz-sd2.6-s2、seedance2.5-flash、seedance2.6-flash-s2；2026-12-30（2.6.29）：下架 seedance2.0-mini-s2；2026-12-30（2.6.31）：下架移除 seedance2.5，回归加回 seedance2.0-mini-s2（无「-油条」后缀），新增 seedance_v2.5（2.6.32 已下架移除）；2026-12-30（2.6.32）：新增 seedance-2.6-pro、seedance-2.6-1080p。
   // 2026-12-29（2.6.27）：上新 SD 模型 sd2.5-4.9-720p（按条-2.5满参-720P，series SD2.5满参真人脸，描述支持真人脸）；分辨率保留目录原样大写 720P；时长以 capabilities 的 4–30 秒整数默认 4 秒为准（描述写的 5–30 勿照抄）；目录参考视频 10/参考音频 10 因开放 API v1 仅接收参考图字段不写入能力限制。
   "sd2.5-4.9-720p": {
     label: "按条-2.5满参-720P",
@@ -542,17 +553,30 @@ const MODEL_SPECS: Record<string, ModelSpec> = {
     maxPrompt: 8000,
     pricing: {"type": "fixed", "credits": 60},
   },
-  // 2026-12-30（2.6.31）：上新 SD 模型 seedance_v2.5（按条- 2.5（满血），注意与已下架 seedance2.5 及在架 seedance_v2.5_full、seedance_v2.5-s2 是不同模型）；目录参考视频/音频各≤10，开放 API v1 仅收参考图字段不写入能力限制；定价不一致说明：pricing_rule.map 只列 720p/1080p，2k/4k 以 pricing_by_resolution 为准（720p=398、1080p=600、2k=600、4k=600）。
-  "seedance_v2.5": {
-    label: "按条- 2.5（满血）",
-    resolutions: ["720p", "1080p", "2k", "4k"],
+  // 2026-12-30（2.6.32）：seedance_v2.5（按条- 2.5（满血），2.6.31 刚上新）已下架并从静态 MODEL_SPECS 与内置 models 移除；保留相近 ID seedance_v2.5_full、seedance_v2.5-s2、seedance2.5-s2。
+  // 2026-12-30（2.6.32）：上新 SD 模型 seedance-2.6-pro（按条-Seedance2.6-720/1080P-同价，特惠速刷）；时长档位 [4,5,10,15,20,30] 默认 15 以 capabilities options 为准；目录参考视频/音频各≤10，开放 API v1 仅收参考图字段，按既有惯例不写入能力限制。
+  "seedance-2.6-pro": {
+    label: "按条-Seedance2.6-720/1080P-同价，特惠速刷",
+    resolutions: ["720p", "1080p"],
     defaultResolution: "720p",
-    durations: intRange(4, 30),
-    defaultDuration: 5,
-    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    durations: [4, 5, 10, 15, 20, 30],
+    defaultDuration: 15,
+    ratios: ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9", "adaptive"],
     maxImages: 30,
-    maxPrompt: 45000,
-    pricing: {"type": "per_resolution", "rates": {"720p": 398, "1080p": 600, "2k": 600, "4k": 600}},
+    maxPrompt: 10000,
+    pricing: {"type": "per_resolution", "rates": {"720p": 290, "1080p": 290}},
+  },
+  // 2026-12-30（2.6.32）：上新 SD 模型 seedance-2.6-1080p（按条-seedance-2.6-1080P）；时长档位 [4,5,10,15,20,29] 默认 15 以 capabilities options 为准（描述写 4–29 任意整数与 options 不一致，以 options 为准）；目录不支持参考视频/音频。
+  "seedance-2.6-1080p": {
+    label: "按条-seedance-2.6-1080P",
+    resolutions: ["1080p"],
+    defaultResolution: "1080p",
+    durations: [4, 5, 10, 15, 20, 29],
+    defaultDuration: 15,
+    ratios: ["16:9", "9:16", "1:1", "adaptive"],
+    maxImages: 9,
+    maxPrompt: 15000,
+    pricing: {"type": "fixed", "credits": 350},
   },
   // 2026-12-29（2.6.27）：上新 SD 模型 seedance2.5-s2（按条-Seedance2.5-A线，series Seedance）；固定 720p；目录参考视频 10/参考音频 10 因开放 API v1 仅接收参考图字段不写入能力限制；按条固定 370 积分。
   "seedance2.5-s2": {
@@ -1663,8 +1687,9 @@ export default {
   // 2026-12-29 升版 2.6.28（历史，已被 2.6.29 取代；23:15 巡检、23:15 二次复核，基线 16:38）：当时公开目录在架视频 50→49 款，下架 4 款 SD，上新 3 款非 SD（其中 wan3 已于 2.6.29 下架）、参数变化 2 款非 SD，内置款数当时 31→27。
   // 2026-12-30 升版 2.6.29（历史，已被 2.6.30 取代；04:37 巡检、04:38 二次复核，基线 2026-12-29 23:15）：当时公开目录在架视频 49→47 款，静态 MODEL_SPECS 25→24 款、内置 27→26 款（24 款 SD 视频 + 2 款图片）。下架 1 款 SD（seedance2.0-mini-s2）与 1 款非 SD（wan3）；参数变化 1 款非 SD（wan-pro-s3 时长上限 22→45 秒）。
   // 2026-12-30 升版 2.6.30（未推送中间状态，已被 2.6.31 取代；10:37 巡检、二次复核一致，基线 2026-12-30 04:38）：当时公开目录在架视频 47→48 款，静态 MODEL_SPECS 24 款、内置 26 款（deneb-wan-pro-720p/deneb-magi-2.5-1080p 动态上新、wan-pro 动态下架、wan-pro-s3 改名、3 款 SD 收窄 720p/1080p）。
-  // 2026-12-30 升版 2.6.31（16:37 巡检、16:38 二次复核一致，相对已推送基线 2026-12-30 04:38；合并未推送 2.6.30 与本轮变化）：公开目录在架视频 47→48 款，静态 MODEL_SPECS 24→25 款、内置 models 26→27 款（25 款 SD 视频 + 2 款图片）。本轮静态与内置新增 seedance2.0-mini-s2（回归，无「-油条」后缀）、seedance_v2.5（新 SD，2k/4k 按 pricing_by_resolution），移除已下架 seedance2.5；非 SD kling-4.5-reference-480p 动态下架；seedance_v2.5_full 恢复 [720p,1080p,2k,4k]（rates 398/580/796/1115）、seedance_v2.5-s2 恢复 [720p,1080p,4k]（per_second 170/390/849）、seedance_v2.6 维持 [720p,1080p] 与默认 5 秒不变。完整保留 gpt-image-2.6-sunburst-s2、achernar-seedream-5.5 与 generateImage。
-  version: "2.6.31",
+  // 2026-12-30 升版 2.6.31（历史，已被 2.6.32 取代；16:37 巡检、16:38 二次复核一致，相对已推送基线 2026-12-30 04:38；合并未推送 2.6.30 与本轮变化）：公开目录在架视频 47→48 款，静态 MODEL_SPECS 24→25 款、内置 models 26→27 款（25 款 SD 视频 + 2 款图片）。
+  // 2026-12-30 升版 2.6.32（22:37 巡检、22:38 二次复核一致，相对基线 2026-12-30 16:38）：公开目录在架视频 48→49 款，静态 MODEL_SPECS 25→26 款、内置 models 27→28 款（26 款 SD 视频 + 2 款图片）。上新 2 款 SD（seedance-2.6-pro、seedance-2.6-1080p）；下架移除 1 款 SD（seedance_v2.5，保留 seedance_v2.5_full/seedance_v2.5-s2/seedance2.5-s2）；seedance_v2.6 分辨率恢复 [720p,1080p,2k,4k] 且 pricing rates 更新为 500/700/1092/1706（本轮三处一致）；非 SD 动态变化 3 款（muse-line-a 时长档位 [5,10,15,20,30,45,60] 默认 10 且新增 21:9；veo-3.1-lite-line-a 与 veo-3.1-lite-hd-line-a 比例收窄 [16:9,9:16]、参考图 9→3、参考视频/音频 3→0）。完整保留两款图片模型 gpt-image-2.6-sunburst-s2、achernar-seedream-5.5 与 generateImage。
+  version: "2.6.32",
   apiUrl: "https://chengfengdu.icu",
   modelsUrl: "https://chengfengdu.icu/public/api-catalog",
   transformModels(this: ProviderContext, payload: unknown) {
@@ -1805,9 +1830,10 @@ export default {
   // 2026-12-29（2.6.28，历史，已被 2.6.29 取代）：当时公开目录在架视频 49 款（23:15 巡检）、内置 27 款（25 款 SD 视频 + 2 款图片），含当时上新的 wan3（2.6.29 已下架）。
   // 2026-12-30（2.6.29，历史，已被 2.6.30 取代）：当时公开目录在架视频改为 47 款、内置 26 款。
   // 2026-12-30（2.6.30，未推送中间状态，已被 2.6.31 取代）：当时公开目录 48 款、内置 26 款（24 款 SD 视频 + 2 款图片）。
-  // 2026-12-30（2.6.31）：readme 更新日期保持 2026-12-30、巡检口径 16:37、公开目录 48 款、内置 27 款（25 款 SD 视频 + 2 款图片）；清掉 seedance2.5 在架说明，记录 seedance2.0-mini-s2 回归、seedance_v2.5 上新、kling-4.5-reference-480p 下架、seedance_v2.5_full/seedance_v2.5-s2 分辨率恢复。
+  // 2026-12-30（2.6.31，历史，已被 2.6.32 取代）：当时公开目录 48 款、内置 27 款（25 款 SD 视频 + 2 款图片）。
+  // 2026-12-30（2.6.32）：readme 更新日期保持 2026-12-30、巡检口径 22:37、公开目录 49 款、内置 28 款（26 款 SD 视频 + 2 款图片）；清掉 seedance_v2.5 在架说明并改为历史注明，记录 seedance-2.6-pro/seedance-2.6-1080p 上新、seedance_v2.6 恢复 2k/4k 与新价格、muse-line-a 新规格及 veo-3.1-lite-* 动态变更。
   readme:
-    "乘风渡AI 开放 API v1 视频与图片生成供应商（更新日期：2026-12-30，公开目录在架视频 48 款）。\n\n- 获取密钥：登录 https://chengfengdu.icu/developers 在控制台自助创建 `cfd_live_...` 格式的 API Key。\n- 模型列表：内置 27 款模型作初始列表，包含 25 款 Seedance (SD) 系列视频模型（含 `sd2.5-4.9-720p` 即「按条-2.5满参-720P」固定 `720P`、4–30 秒默认 4 秒、支持真人脸、按条 500 积分；`seedance2.5-s2` 即「按条-Seedance2.5-A线」固定 `720p` 按条 370 积分；2.6.31 回归上架 `seedance2.0-mini-s2` 即「按条-Seedance2.0-mini」固定 `720p`、4–15 秒默认 5 秒、按条 60 积分，新上架 `seedance_v2.5` 即「按条- 2.5（满血）」720p/1080p/2k/4k 按条 398/600/600/600 积分，并恢复 `seedance_v2.5_full` 为 720p/1080p/2k/4k、4–30 秒默认 5 秒、`seedance_v2.5-s2` 为 720p/1080p/4k，`seedance_v2.6` 维持 720p/1080p、默认 5 秒；2.6.31 已下架移除 `seedance2.5`，2.6.28 已下架移除 `lz-sd2.6`、`lz-sd2.6-s2`、`seedance2.5-flash`、`seedance2.6-flash-s2`）与 2 款图片生成模型（`gpt-image-2.6-sunburst-s2` 即「gpt-image-2.6-sunburst · 高清生图」，以及 `achernar-seedream-5.5` 即「Seedream 5.5」），已补齐时长、分辨率、比例与参考图模式；通过「获取模型」按钮可拉取平台当前在架视频模型（截至 2026-12-30 16:37 巡检共 48 款；相对 04:38 基线动态上新 2 款非 SD：`deneb-wan-pro-720p`「按条· 快乐wan · 720P45秒- 限时速打」固定 `720p`、时长选项 5/10/15/30/45 秒默认 5 秒、按条 250 积分，`deneb-magi-2.5-1080p`「按条 · MAGI-2.5 · 1080P- 限时速打」固定 `1080p`、时长选项 4/5/10/15/20/30 秒默认 5 秒、按条 250 积分；动态下架非 SD `wan-pro`、`kling-4.5-reference-480p`；非 SD `wan-pro-s3` 显示名改为「按条-快乐Wan-特惠-赶紧冲」；2.6.29 非 SD 动态下架 `wan3`；2.6.28 非 SD 动态上新/回归 `kling-4.5-preview-line-a`「按条-Kling 4.5 P· 按条」480p/1080p 默认 480p 按条 300/500 积分、`lz-kling-4.5-10-480`「按条-kling-4.5-条-10图-480」固定 `480P` 按条 350 积分，非 SD `muse-line-a` 扩为 720p/1080p、1–30 秒档位 [1,5,10,15,20,30]、参考图上限 20 张，`kling-4.5-1080` 显示名改为「按条-kling-4.5-1080」）与上述 2 款图片模型并整体替换列表，下架模型自动删除（开启「只保留 SD 模型」时，这两款图片模型及其他非 SD 模型会被过滤）；对新拉取的视频模型会自动读取平台实时能力规格进行校验与调用。\n- 支持能力：视频支持文生视频、单图生视频与多图参考生视频；图片支持两款模型：① `gpt-image-2.6-sunburst · 高清生图`（支持文生图与多图参考生图，1K/2K/4K 三档分辨率、7 种画幅比例，全档统一 1 积分/张按张计费，最多 16 张参考图、提示词上限 12000 字符）；② `Seedream 5.5`（`achernar-seedream-5.5`，支持文生图与参考图生图，1K/2K/4K 三档分辨率默认 1K、9 种画幅比例 1:1/16:9/9:16/3:2/2:3/5:4/4:5/21:9/9:21，按分辨率分档计价：1K=4 积分/张、2K=8 积分/张、4K=12 积分/张，最多 4 张参考图以目录 capabilities 为准、提示词上限 20000 字符）；同时支持积分余额查询、实时报价（未填提示词或未添加参考图时亦可预估，quote 接口不可用时自动回退本地估价）、异步任务恢复与鉴权成品下载。\n- 注意事项：图片生成当前开放 `gpt-image-2.6-sunburst-s2` 与 `achernar-seedream-5.5` 两款模型，平台其他图片模型与音频生成暂未接入；视频暂不支持参考视频、参考音频与独立尾帧字段；平台生成的成品默认保留 24 小时，任务完成后会自动下载回本地保存。",
+    "乘风渡AI 开放 API v1 视频与图片生成供应商（更新日期：2026-12-30，公开目录在架视频 49 款）。\n\n- 获取密钥：登录 https://chengfengdu.icu/developers 在控制台自助创建 `cfd_live_...` 格式的 API Key。\n- 模型列表：内置 28 款模型作初始列表，包含 26 款 Seedance (SD) 系列视频模型（含 `sd2.5-4.9-720p` 即「按条-2.5满参-720P」固定 `720P`、4–30 秒默认 4 秒、支持真人脸、按条 500 积分；`seedance2.5-s2` 即「按条-Seedance2.5-A线」固定 `720p` 按条 370 积分；2.6.31 回归上架 `seedance2.0-mini-s2` 即「按条-Seedance2.0-mini」固定 `720p`、4–15 秒默认 5 秒、按条 60 积分；2.6.32 上新 `seedance-2.6-pro` 即「按条-Seedance2.6-720/1080P-同价，特惠速刷」720p/1080p 默认 `720p`、时长档位 [4,5,10,15,20,30] 默认 15 秒、比例含 adaptive、参考图≤30、提示词≤10000、按条同价 290 积分，上新 `seedance-2.6-1080p` 即「按条-seedance-2.6-1080P」固定 `1080p`、时长档位 [4,5,10,15,20,29] 默认 15 秒（以 capabilities options 为准）、比例 16:9/9:16/1:1/adaptive、参考图≤9、提示词≤15000、按条固定 350 积分；2.6.32 恢复 `seedance_v2.6`「按条-sd2.6-满血」分辨率为 720p/1080p/2k/4k、4–30 秒默认 5 秒、按条 500/700/1092/1706 积分（三处一致）；2.6.31 已恢复 `seedance_v2.5_full` 为 720p/1080p/2k/4k、4–30 秒默认 5 秒、`seedance_v2.5-s2` 为 720p/1080p/4k；2.6.32 已下架移除 `seedance_v2.5`（16:37 刚上新，与保留的 `seedance_v2.5_full`、`seedance_v2.5-s2`、`seedance2.5-s2` 不同），2.6.31 已下架移除 `seedance2.5`，2.6.28 已下架移除 `lz-sd2.6`、`lz-sd2.6-s2`、`seedance2.5-flash`、`seedance2.6-flash-s2`）与 2 款图片生成模型（`gpt-image-2.6-sunburst-s2` 即「gpt-image-2.6-sunburst · 高清生图」，以及 `achernar-seedream-5.5` 即「Seedream 5.5」），已补齐时长、分辨率、比例与参考图模式；通过「获取模型」按钮可拉取平台当前在架视频模型（截至 2026-12-30 22:37 巡检共 49 款；本轮非 SD 动态变化 3 款：`muse-line-a`「按秒-Muse Video 2-特价」720p/1080p 时长改为档位 [5,10,15,20,30,45,60] 默认 10 秒、比例新增 21:9 为 16:9/9:16/1:1/4:3/3:4/21:9、参考图上限 20 张，`veo-3.1-lite-line-a`「按条-Veo 3.1 Lite」与 `veo-3.1-lite-hd-line-a`「按条-Veo 3.1 Lite HD」比例收窄为 16:9/9:16、参考图上限 9→3、参考视频/音频上限 3→0；16:37 曾记录动态上新 2 款非 SD `deneb-wan-pro-720p`「按条· 快乐wan · 720P45秒- 限时速打」固定 `720p`、时长选项 5/10/15/30/45 秒默认 5 秒、按条 250 积分，`deneb-magi-2.5-1080p`「按条 · MAGI-2.5 · 1080P- 限时速打」固定 `1080p`、时长选项 4/5/10/15/20/30 秒默认 5 秒、按条 250 积分，动态下架非 SD `wan-pro`、`kling-4.5-reference-480p`，非 SD `wan-pro-s3` 显示名改为「按条-快乐Wan-特惠-赶紧冲」；2.6.29 非 SD 动态下架 `wan3`；2.6.28 非 SD 动态上新/回归 `kling-4.5-preview-line-a`「按条-Kling 4.5 P· 按条」480p/1080p 默认 480p 按条 300/500 积分、`lz-kling-4.5-10-480`「按条-kling-4.5-条-10图-480」固定 `480P` 按条 350 积分，`kling-4.5-1080` 显示名改为「按条-kling-4.5-1080」）与上述 2 款图片模型并整体替换列表，下架模型自动删除（开启「只保留 SD 模型」时，这两款图片模型及其他非 SD 模型会被过滤）；对新拉取的视频模型会自动读取平台实时能力规格进行校验与调用。\n- 支持能力：视频支持文生视频、单图生视频与多图参考生视频；图片支持两款模型：① `gpt-image-2.6-sunburst · 高清生图`（支持文生图与多图参考生图，1K/2K/4K 三档分辨率、7 种画幅比例，全档统一 1 积分/张按张计费，最多 16 张参考图、提示词上限 12000 字符）；② `Seedream 5.5`（`achernar-seedream-5.5`，支持文生图与参考图生图，1K/2K/4K 三档分辨率默认 1K、9 种画幅比例 1:1/16:9/9:16/3:2/2:3/5:4/4:5/21:9/9:21，按分辨率分档计价：1K=4 积分/张、2K=8 积分/张、4K=12 积分/张，最多 4 张参考图以目录 capabilities 为准、提示词上限 20000 字符）；同时支持积分余额查询、实时报价（未填提示词或未添加参考图时亦可预估，quote 接口不可用时自动回退本地估价）、异步任务恢复与鉴权成品下载。\n- 注意事项：图片生成当前开放 `gpt-image-2.6-sunburst-s2` 与 `achernar-seedream-5.5` 两款模型，平台其他图片模型与音频生成暂未接入；视频暂不支持参考视频、参考音频与独立尾帧字段；平台生成的成品默认保留 24 小时，任务完成后会自动下载回本地保存。",
   rules: [
     {
       type: "input",
@@ -1835,7 +1861,7 @@ export default {
       value: false,
     },
   ],
-  // 2026-12-25（2.6.13）：已移除下架的 lz-sd2.6flash；2026-12-26（2.6.16）：新增 SD 视频 lz-sd2.6（720P，默认4s，参考图30）；2026-12-27（2.6.18）：已移除下架的 seedance_v2.5_full、seedance_v2.5-s2（保留 capella-seedance-2.5-full）；2026-12-27（2.6.19）：新增 7 款 SD 视频（含回归上架的 seedance_v2.5_full、seedance_v2.5-s2 及 seedance2.0-mini-s2、seedance2.5、seedance2.5-flash、seedance2.6-flash、seedance2.6-flash-s2）；2026-12-28（2.6.20）：移除今晚下架的 seedance2.5、seedance2.5-flash，保留其余 5 款 SD、seedance-2.6-flash 与 capella-seedance-2.5-full，当时共 25 款（24 款 SD 视频 + 1 款图片）；2026-12-28（2.6.21）：当时内置款数仍 25（24 款 SD 视频 + 1 款图片）；2026-12-28（2.6.22，未推送中间状态，已被 2.6.23 取代）：当时内置款数仍 25；2026-12-28（2.6.23，未推送中间状态，已被 2.6.24 取代）：seedance2.5-flash 回归上架并加回本内置数组（数组内须保持纯 JSON 勿加注释），当时内置款数 25→26（25 款 SD 视频 + 1 款图片）；2026-12-29（2.6.24，已被 2.6.26 取代）：当时内置款数仍 26；2026-12-29（2.6.25，已被 2.6.26 取代）：新增图片模型 achernar-seedream-5.5（Seedream 5.5），当时内置款数 26→27；2026-12-29（2.6.26，已被 2.6.27 取代）：新增 SD 视频 lz-sd2.6-s2（按条-SD2.6特价），当时内置款数 27→28（26 款 SD 视频 + 2 款图片）；2026-12-29（2.6.27，历史，已被 2.6.28 取代）：当时新增/回归 3 款 SD 视频 sd2.5-4.9-720p、seedance2.5、seedance2.5-s2，当时内置款数 28→31（29 款 SD 视频 + 2 款图片）；2026-12-29（2.6.28，历史，已被 2.6.29 取代）：当时移除下架 4 款 SD 视频 lz-sd2.6、lz-sd2.6-s2、seedance2.5-flash、seedance2.6-flash-s2，内置款数 31→27（25 款 SD 视频 + 2 款图片）；2026-12-30（2.6.29，历史，已被 2.6.30 取代）：移除下架 SD 视频 seedance2.0-mini-s2，内置款数 27→26（24 款 SD 视频 + 2 款图片）；2026-12-30（2.6.30，未推送中间状态，已被 2.6.31 取代）：当时同步收窄 seedance_v2.5_full、seedance_v2.5-s2、seedance_v2.6 为 720p/1080p，内置仍 26；2026-12-30（2.6.31）：移除下架 seedance2.5，回归加回 seedance2.0-mini-s2，新增 seedance_v2.5，恢复 seedance_v2.5_full 为 720p/1080p/2k/4k、seedance_v2.5-s2 为 720p/1080p/4k，seedance_v2.6 维持 720p/1080p，内置款数 26→27（25 款 SD 视频 + 2 款图片；数组内保持纯 JSON 勿加注释），deneb-wan-pro-720p、deneb-magi-2.5-1080p、wan-pro、kling-4.5-reference-480p、wan-pro-s3 均非 SD 不进本数组。
+  // 2026-12-25（2.6.13）：已移除下架的 lz-sd2.6flash；2026-12-26（2.6.16）：新增 SD 视频 lz-sd2.6（720P，默认4s，参考图30）；2026-12-27（2.6.18）：已移除下架的 seedance_v2.5_full、seedance_v2.5-s2（保留 capella-seedance-2.5-full）；2026-12-27（2.6.19）：新增 7 款 SD 视频（含回归上架的 seedance_v2.5_full、seedance_v2.5-s2 及 seedance2.0-mini-s2、seedance2.5、seedance2.5-flash、seedance2.6-flash、seedance2.6-flash-s2）；2026-12-28（2.6.20）：移除今晚下架的 seedance2.5、seedance2.5-flash，保留其余 5 款 SD、seedance-2.6-flash 与 capella-seedance-2.5-full，当时共 25 款（24 款 SD 视频 + 1 款图片）；2026-12-28（2.6.21）：当时内置款数仍 25（24 款 SD 视频 + 1 款图片）；2026-12-28（2.6.22，未推送中间状态，已被 2.6.23 取代）：当时内置款数仍 25；2026-12-28（2.6.23，未推送中间状态，已被 2.6.24 取代）：seedance2.5-flash 回归上架并加回本内置数组（数组内须保持纯 JSON 勿加注释），当时内置款数 25→26（25 款 SD 视频 + 1 款图片）；2026-12-29（2.6.24，已被 2.6.26 取代）：当时内置款数仍 26；2026-12-29（2.6.25，已被 2.6.26 取代）：新增图片模型 achernar-seedream-5.5（Seedream 5.5），当时内置款数 26→27；2026-12-29（2.6.26，已被 2.6.27 取代）：新增 SD 视频 lz-sd2.6-s2（按条-SD2.6特价），当时内置款数 27→28（26 款 SD 视频 + 2 款图片）；2026-12-29（2.6.27，历史，已被 2.6.28 取代）：当时新增/回归 3 款 SD 视频 sd2.5-4.9-720p、seedance2.5、seedance2.5-s2，当时内置款数 28→31（29 款 SD 视频 + 2 款图片）；2026-12-29（2.6.28，历史，已被 2.6.29 取代）：当时移除下架 4 款 SD 视频 lz-sd2.6、lz-sd2.6-s2、seedance2.5-flash、seedance2.6-flash-s2，内置款数 31→27（25 款 SD 视频 + 2 款图片）；2026-12-30（2.6.29，历史，已被 2.6.30 取代）：移除下架 SD 视频 seedance2.0-mini-s2，内置款数 27→26（24 款 SD 视频 + 2 款图片）；2026-12-30（2.6.30，未推送中间状态，已被 2.6.31 取代）：当时同步收窄 seedance_v2.5_full、seedance_v2.5-s2、seedance_v2.6 为 720p/1080p，内置仍 26；2026-12-30（2.6.31，历史，已被 2.6.32 取代）：移除下架 seedance2.5，回归加回 seedance2.0-mini-s2，新增 seedance_v2.5，恢复 seedance_v2.5_full 与 seedance_v2.5-s2，内置 26→27；2026-12-30（2.6.32）：移除下架 seedance_v2.5，新增 seedance-2.6-pro 与 seedance-2.6-1080p，恢复 seedance_v2.6 为 720p/1080p/2k/4k，内置款数 27→28（26 款 SD 视频 + 2 款图片；数组内保持纯 JSON 勿加注释），muse-line-a、veo-3.1-lite-line-a、veo-3.1-lite-hd-line-a 均非 SD 不进本数组。
   models: [
     {
       "id": "seedance-2.0-mini-s2",
@@ -1987,7 +2013,7 @@ export default {
       "type": "video",
       "mode": ["text", "singleImage", ["imageReference:30"]],
       "durationResolutionMap": [
-        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p", "1080p"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p", "1080p", "2k", "4k"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
       ]
     },
     {
@@ -2036,12 +2062,21 @@ export default {
       ]
     },
     {
-      "id": "seedance_v2.5",
-      "label": "按条- 2.5（满血）",
+      "id": "seedance-2.6-pro",
+      "label": "按条-Seedance2.6-720/1080P-同价，特惠速刷",
       "type": "video",
       "mode": ["text", "singleImage", ["imageReference:30"]],
       "durationResolutionMap": [
-        { "duration": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], "resolution": ["720p", "1080p", "2k", "4k"], "ratio": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+        { "duration": [4, 5, 10, 15, 20, 30], "resolution": ["720p", "1080p"], "ratio": ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9", "adaptive"] }
+      ]
+    },
+    {
+      "id": "seedance-2.6-1080p",
+      "label": "按条-seedance-2.6-1080P",
+      "type": "video",
+      "mode": ["text", "singleImage", ["imageReference:9"]],
+      "durationResolutionMap": [
+        { "duration": [4, 5, 10, 15, 20, 29], "resolution": ["1080p"], "ratio": ["16:9", "9:16", "1:1", "adaptive"] }
       ]
     },
     {
