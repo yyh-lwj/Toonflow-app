@@ -52,16 +52,26 @@
                 <icon-magnet :size="16" />
               </el-button>
             </el-tooltip>
-            <el-tooltip :showArrow="false" :content="showEdges ? '隐藏连线' : '显示连线'" placement="top" :hideAfter="0" :enterable="false" :triggerKeys="[]">
-              <el-button
-                class="toolButton"
-                text
-                :type="showEdges ? 'primary' : 'default'"
-                :aria-pressed="showEdges"
-                aria-label="显示或隐藏连线"
-                @click="showEdges = !showEdges">
-                <icon-route-2 :size="16" />
-              </el-button>
+            <el-tooltip :showArrow="false" content="显示或隐藏连线" placement="top" :hideAfter="0" :enterable="false" :triggerKeys="[]" :disabled="edgePopoverVisible">
+              <span class="toolTrigger">
+                <el-popover v-model:visible="edgePopoverVisible" trigger="click" placement="top-start" width="max-content" popperClass="canvasToolPopover">
+                  <template #reference>
+                    <el-button
+                      class="toolButton"
+                      text
+                      :type="showEdges ? 'primary' : 'default'"
+                      :aria-expanded="edgePopoverVisible"
+                      aria-label="显示或隐藏连线"
+                      :class="{ edgesEnabled: showEdges }">
+                      <icon-route-2 :size="16" />
+                    </el-button>
+                  </template>
+                  <div class="edgeOptions">
+                    <el-checkbox v-model="showEdges">显示连线</el-checkbox>
+                    <el-checkbox v-model="showEdgesOnDrag">拖动节点时显示连线</el-checkbox>
+                  </div>
+                </el-popover>
+              </span>
             </el-tooltip>
             <el-tooltip :showArrow="false" content="适应视图" placement="top" :hideAfter="0" :enterable="false" :triggerKeys="[]">
               <el-button class="toolButton" text aria-label="适应视图" @click="fitView({ duration: 250 })">
@@ -148,12 +158,14 @@ const canvasLayout = computed(() => canvasLayouts[generalSettings.value.canvasLa
 const selectedTool = defineModel<CanvasPointerTool>("selectedTool", { required: true });
 const snapEnabled = defineModel<boolean>("snapEnabled", { required: true });
 const showEdges = defineModel<boolean>("showEdges", { required: true });
+const showEdgesOnDrag = defineModel<boolean>("showEdgesOnDrag", { required: true });
 const assetsVisible = defineModel<boolean>("assetsVisible", { default: false });
 const showMap = ref(false);
 const miniMapVisible = inject<ShallowRef<boolean> | undefined>("canvasMiniMapVisible", undefined);
 watch(showMap, visible => { if (miniMapVisible) miniMapVisible.value = visible; }, { immediate: true });
 onBeforeUnmount(() => { if (miniMapVisible) miniMapVisible.value = false; });
 const zoomMenuVisible = ref(false);
+const edgePopoverVisible = ref(false);
 const flow = useVueFlow();
 const propertiesTarget = computed(() => {
   if (!props.ready || !props.active) return;
@@ -297,7 +309,8 @@ async function undoArrange() {
     font-variant-numeric: tabular-nums;
     border-radius: var(--uiPillRadius);
 
-    &[aria-pressed="true"]:not(.is-disabled) {
+    &[aria-pressed="true"]:not(.is-disabled),
+    &.edgesEnabled {
       background: var(--uiSelected);
       color: var(--uiFocus);
     }
@@ -320,5 +333,12 @@ async function undoArrange() {
   .zoomInput {
     width: 100%;
   }
+}
+
+.edgeOptions {
+  display: flex;
+  flex-direction: column;
+
+  :deep(.el-checkbox) { margin: 0; }
 }
 </style>

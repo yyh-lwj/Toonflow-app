@@ -2,7 +2,7 @@
   <div
     ref="canvasElement"
     class="canvas"
-    :class="{ canvasUnselected: !canvasId, edgesHidden: !showEdges, handMode, selectionLinkVisible, multiSelectionMode: flow.multiSelectionActive.value, compositingEnabled: generalSettings.canvasCompositingEnabled }"
+    :class="{ canvasUnselected: !canvasId, edgesHidden: !showEdges, dragEdgesVisible, handMode, selectionLinkVisible, multiSelectionMode: flow.multiSelectionActive.value, compositingEnabled: generalSettings.canvasCompositingEnabled }"
     :style="{ '--canvasEdgeColor': generalSettings.canvasEdgeColorMode === 'custom' ? generalSettings.canvasEdgeColor : 'var(--el-color-primary)' }"
     @dblclick="openNodeMenu"
     @mousedown.capture="trackClick"
@@ -85,13 +85,13 @@
         v-model:selectedTool="selectedTool"
         v-model:snapEnabled="snapEnabled"
         v-model:showEdges="showEdges"
+        v-model:showEdgesOnDrag="showEdgesOnDrag"
         :active="active"
         :ready="canvasReady && !settingsVisible && active"
         :canvasId="canvasId"
         :directory="project?.directory"
         :batchHistory="canvasHistory.batch"
-        @search="nodeSearchRef?.open()"
-        @update:showEdges="edgeDisconnect = undefined" />
+        @search="nodeSearchRef?.open()" />
       <nodeMenu
         :key="JSON.stringify(['nodeMenu', project?.directory, canvasId])"
         ref="nodeMenuRef"
@@ -315,10 +315,23 @@ let pointerPosition: XYPosition | undefined;
 const pressedCodes = new Set<string>();
 let gestureScale: number | undefined;
 let copyingNodes = false;
-const showEdges = ref(true);
+// 每项独立保存，已打开的其他画布也从同一份个人设置读取。
+function edgePreference(key: string) {
+  return computed({
+    get() {
+      try { return settingsStorage.getItem(key) !== "false"; }
+      catch { return true; }
+    },
+    set(value: boolean) { settingsStorage.setItem(key, JSON.stringify(value)); },
+  });
+}
+const showEdges = edgePreference("toonflow.showEdges");
+const showEdgesOnDrag = edgePreference("toonflow.showEdgesOnDrag");
+const dragEdgesVisible = computed(() => showEdges.value || showEdgesOnDrag.value);
 const assetsVisible = ref(false);
 const assetLibraryRef = ref<InstanceType<typeof assetLibrary>>();
 const edgeDisconnect = ref<{ id: string; x: number; y: number }>();
+watch(showEdges, () => { edgeDisconnect.value = undefined; });
 const flow = useVueFlow(props.runtimeKey);
 let dragCopy: ReturnType<InstanceType<typeof selectionToolbar>["startDragCopy"]>;
 type DragNodeState = {
@@ -358,7 +371,7 @@ const dragStates = new Map<string, DragNodeState>();
 const dragLeadIds: string[] = [];
 const markedDragElements = new Set<HTMLElement>();
 let selectionBoxElement: HTMLElement | undefined;
-const draggingNodeIds = new Set<string>();
+const draggingNodeIds = shallowReactive(new Set<string>());
 const dragStartPositions = new Map<string, XYPosition>();
 const pendingDragChanges = new Map<Node | Edge, { save: boolean; history: boolean }>();
 const endedDragPositions = new Map<Node, XYPosition>();
@@ -592,7 +605,7 @@ function paintBypassFrame(final: boolean, frameTime?: number) {
   const zoom = candidate ? flow.viewport.value.zoom : 1;
   if (snapshotPending && uniform && root && !final) {
     const sequence = dragSequence;
-    snapshot = createDragSnapshot(root, dragStates, flow.edges.value, flow.viewport.value, dragImages, () => {
+    snapshot = createDragSnapshot(root, dragStates, flow.edges.value, flow.viewport.value, dragEdgesVisible.value, dragImages, () => {
       if (sequence === dragSequence && root === canvasElement.value) invalidateSnapshot();
     });
   }
@@ -608,7 +621,14 @@ function paintBypassFrame(final: boolean, frameTime?: number) {
     for (const state of dragStates.values()) {
       if (!candidate) resolveWorldDelta(state);
       if (!state.el || (candidate && flow.findNode(state.id) !== state.node)) continue;
-      state.el.style.transform = `translate3d(${state.startComputedX + state.worldDeltaX + snap.dx}px, ${state.startComputedY + state.worldDeltaY + snap.dy}px, 0px)`;
+      const x = state.startComputedX + state.worldDeltaX + snap.dx;
+      const y = state.startComputedY + state.worldDeltaY + snap.dy;
+      state.el.style.transform = `translate3d(${x}px, ${y}px, 0px)`;
+      // 逐节点绘制时，Vue Flow 用世界坐标更新连线端点。持久化的相对位置仍在松手时提交。
+      if (dragEdgesVisible.value && flow.connectionLookup.value.get(state.id)?.size) {
+        state.node.computedPosition.x = x;
+        state.node.computedPosition.y = y;
+      }
       state.bypassWritten = true;
     }
     if (snapshot) startTiming("snapshotExit")?.();
@@ -749,14 +769,13 @@ function beginCanvasDrag(nodes: GraphNode[]) {
     dragSequence++;
     endedDragPositions.clear();
     interruptedIds.clear();
-    if (snapshotEnabled) {
-      dragEvents = new AbortController();
-      const { signal } = dragEvents;
-      window.addEventListener("blur", interruptCanvasDrag, { signal });
-      window.addEventListener("pointercancel", interruptCanvasDrag, { signal, capture: true });
-      window.addEventListener("pagehide", interruptCanvasDrag, { signal });
-      document.addEventListener("visibilitychange", checkDragVisibility, { signal });
-    }
+    // 普通拖动和快照拖动中断时都要撤掉临时显示的连线。
+    dragEvents = new AbortController();
+    const { signal } = dragEvents;
+    window.addEventListener("blur", interruptCanvasDrag, { signal });
+    window.addEventListener("pointercancel", interruptCanvasDrag, { signal, capture: true });
+    window.addEventListener("pagehide", interruptCanvasDrag, { signal });
+    document.addEventListener("visibilitychange", checkDragVisibility, { signal });
     dragBinding = currentDragBinding();
     snapshotInvalid = false;
     canvasHistory.beginDrag(nodes);
@@ -882,7 +901,8 @@ function finishCanvasDrag(nodes: GraphNode[] = [], immediate = false) {
     releaseSnapshot();
     dragStates.clear();
     dragLeadIds.length = 0;
-    draggingNodeIds.clear();
+    // 按节点移除标记，只通知相连的边，避免清空集合触发全画布重算。
+    for (const id of endedIds) draggingNodeIds.delete(id);
     dragStartPositions.clear();
     canvasElement.value?.removeAttribute("data-dragging-nodes");
     canvasElement.value?.removeAttribute("data-will-change");
@@ -954,11 +974,9 @@ function stopDrag(source: "node" | "selection", nodes: GraphNode[]) {
 flow.onNodeDragStart(({ event, nodes }) => startDrag("node", event, nodes));
 flow.onNodeDrag(({ nodes }) => updateDrag("node", nodes));
 flow.onNodeDragStop(({ nodes }) => stopDrag("node", nodes));
-if (snapshotEnabled) {
-  flow.onSelectionDragStart?.(({ event, nodes }) => startDrag("selection", event, nodes));
-  flow.onSelectionDrag?.(({ nodes }) => updateDrag("selection", nodes));
-  flow.onSelectionDragStop?.(({ nodes }) => stopDrag("selection", nodes));
-}
+flow.onSelectionDragStart?.(({ event, nodes }) => startDrag("selection", event, nodes));
+flow.onSelectionDrag?.(({ nodes }) => updateDrag("selection", nodes));
+flow.onSelectionDragStop?.(({ nodes }) => stopDrag("selection", nodes));
 
 function interruptCanvasDrag() {
   if (!canvasDragging) return;
@@ -973,9 +991,11 @@ function interruptCanvasDrag() {
 function checkDragVisibility() {
   if (document.hidden) interruptCanvasDrag();
 }
-if (snapshotEnabled) {
-  watch([() => flow.viewport.value.zoom, showEdges], invalidateSnapshot, { flush: "post" });
-}
+if (snapshotEnabled) watch(() => flow.viewport.value.zoom, invalidateSnapshot, { flush: "post" });
+watch(dragEdgesVisible, () => {
+  if (snapshot) invalidateSnapshot();
+  else if (bypassDragging) flushDragVisualFrame();
+}, { flush: "post" });
 const canvasHistory = useCanvasHistory(flow, mediaResults.isPersistent, () =>
   project.value?.directory && canvasId.value ? JSON.stringify([project.value.directory, canvasId.value]) : ""
 );
@@ -2715,8 +2735,11 @@ const defaultEdgeOptions = markRaw({
   type: "simplebezier",
   animated: false,
   class: ({ sourceNode, targetNode }: GraphEdge) => {
-    if (!sourceNode.selected && !sourceNode.dragging && !targetNode.selected && !targetNode.dragging) return "";
-    return ["edgeNodeActive", generalSettings.value.canvasEdgeColorMode !== "none" && "edgeActive", generalSettings.value.canvasEdgeAnimationEnabled && "animated"].filter(Boolean).join(" ");
+    // 框选和组拖动包含跟随移动的子节点，单纯选中不应让隐藏的连线出现。
+    const inDragTree = draggingNodeIds.has(sourceNode.id) || draggingNodeIds.has(targetNode.id);
+    const moving = dragCopy ? sourceNode.dragging || targetNode.dragging : inDragTree;
+    if (!moving && !sourceNode.selected && !sourceNode.dragging && !targetNode.selected && !targetNode.dragging) return "";
+    return [moving && "dragEdge", generalSettings.value.canvasEdgeColorMode !== "none" && "edgeActive", generalSettings.value.canvasEdgeAnimationEnabled && "animated"].filter(Boolean).join(" ");
   },
   focusable: false,
   selectable: false,
@@ -2791,11 +2814,6 @@ const defaultEdgeOptions = markRaw({
     will-change: transform;
   }
 
-  // 逐节点回退时沿用整层隐藏，快照模式保留静止边和跟随移动的路径。
-  &[data-dragging-nodes]:not([data-drag-snapshot]) :deep(.vue-flow__edges) {
-    display: none !important;
-  }
-
   &[data-dragging-nodes]:not([data-drag-snapshot]) :deep(.vue-flow__node[data-dragging-node]),
   &[data-dragging-nodes]:not([data-drag-snapshot]) :deep(.vue-flow__node.dragging) {
     border-radius: 0 !important;
@@ -2814,8 +2832,10 @@ const defaultEdgeOptions = markRaw({
     transition: none !important;
   }
 
-  &.edgesHidden :deep(.vue-flow__edge:not(.edgeNodeActive)) {
-    display: none;
+  // 快照复制原边的类名，内部边和跨界边也只在拖动期间放行。
+  &.edgesHidden:not(.dragEdgesVisible[data-dragging-nodes]) :deep(.vue-flow__edge),
+  &.edgesHidden :deep(.vue-flow__edge:not(.dragEdge)) {
+    display: none !important;
   }
   &.edgesHidden :deep(.vue-flow__handle:not(.connectedNodeActive)) {
     // Vue Flow 仍会测量隐藏端口，必须保留布局以免零尺寸污染连线坐标。
