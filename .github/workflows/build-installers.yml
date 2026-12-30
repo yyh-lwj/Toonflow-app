@@ -1,7 +1,7 @@
 name: Build installers (unsigned)
 
-# 推送 v* tag 自动触发双端未签名发版：Windows x64 (.exe) 与 macOS ARM64 (.pkg + 无签名 .tar.zst 热更新)。
-# 保留 workflow_dispatch 供按需手动触发；不依赖苹果开发者签名证书，原 release.yml / debug.yml 保持不动。
+# 推送 v* tag 或手动触发时，本工作流只构建和发布 Windows x64 未签名版本。
+# Mac 安装包和热更新文件由 CircleCI 构建。
 
 on:
   push:
@@ -12,13 +12,11 @@ on:
         description: 包版本号（X.Y.Z），留空读取 appVersion.ts
         type: string
       platforms:
-        description: 构建目标平台（仅 dual/both 会原子发布正式 Release）
+        description: 构建并发布 Windows x64 版本
         type: choice
-        default: both
+        default: windows
         options:
-          - both
           - windows
-          - macos
 
 concurrency:
   # 统一发布并发组，防止不同 tag/分支并行发版导致旧版覆盖 latest。
@@ -38,9 +36,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.config.outputs.version }}
-      buildWindows: ${{ steps.config.outputs.buildWindows }}
-      buildMacos: ${{ steps.config.outputs.buildMacos }}
-      shouldPublish: ${{ steps.config.outputs.shouldPublish }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -57,7 +52,6 @@ jobs:
           refType: ${{ github.ref_type }}
           refName: ${{ github.ref_name }}
           inputVersion: ${{ inputs.version }}
-          inputPlatforms: ${{ inputs.platforms || 'both' }}
         run: |
           bun -e '
           import { appendFileSync, readFileSync } from "node:fs";
@@ -94,14 +88,7 @@ jobs:
             }
             version = normalized;
           }
-          const platforms = process.env.inputPlatforms || "both";
-          const buildWindows = platforms === "both" || platforms === "windows";
-          const buildMacos = platforms === "both" || platforms === "macos";
-          const shouldPublish = buildWindows && buildMacos;
-          appendFileSync(
-            process.env.GITHUB_OUTPUT,
-            `version=${version}\nbuildWindows=${buildWindows}\nbuildMacos=${buildMacos}\nshouldPublish=${shouldPublish}\n`,
-          );
+          appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
           '
           version="$(grep '^version=' "$GITHUB_OUTPUT" | cut -d= -f2)"
           tag="v$version"
@@ -126,8 +113,7 @@ jobs:
             echo
             echo "## 安装与热更新说明"
             echo
-            echo "- 本次发布为 Windows x64（\`.exe\`）与 macOS ARM64（\`.pkg\`）未签名构建。"
-            echo "- macOS 首次安装如遇系统拦截，请在访达中右键安装包选择「打开」完成安装；后续版本支持应用内热更新。"
+            echo "- Windows x64 安装包（\`.exe\`）未签名，支持应用内热更新。"
           } > releaseNotes.md
           cat releaseNotes.md
       - name: 上传变更日志
@@ -159,7 +145,7 @@ jobs:
   build-windows:
     name: 构建 Windows x64
     needs: [prepare, gate]
-    if: ${{ needs.prepare.outputs.buildWindows == 'true' }}
+    if: ${{ github.event_name == 'push' || inputs.platforms == 'windows' }}
     runs-on: windows-latest
     timeout-minutes: 90
     env:
@@ -230,88 +216,11 @@ jobs:
         run: |
           printf '[下载 Toonflow %s · %s（未签名）](%s)\n' "$appVersion" "$artifactTarget" "$artifactUrl" >> "$GITHUB_STEP_SUMMARY"
 
-  build-macos:
-    name: 构建 macOS ARM64
-    needs: [prepare, gate]
-    if: ${{ needs.prepare.outputs.buildMacos == 'true' }}
-    runs-on: macos-latest
-    timeout-minutes: 90
-    env:
-      appVersion: ${{ needs.prepare.outputs.version }}
-      # 未签名构建，electrobun.config.ts 与 packageMacPkg.ts 据此跳过签名与公证并补做 ad-hoc 签名。
-      macCodesign: "0"
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
-      - name: 确认运行器系统与架构
-        env:
-          expectedPlatform: darwin
-          expectedArch: arm64
-        run: bun -e 'if (process.platform !== process.env.expectedPlatform || process.arch !== process.env.expectedArch) throw new Error("运行器系统或架构与目标不一致");'
-      - name: 安装依赖
-        run: bun install --frozen-lockfile
-      - name: 准备 Electrobun SDK
-        run: bun apps/desktop/node_modules/electrobun/bin/electrobun.cjs prepare
-      - name: 编译 macOS 原生启动库
-        run: bun packages/startup/scripts/buildMac.ts
-      - name: 构建 macOS 未签名安装包
-        env:
-          TOONFLOW_EXTERNAL_RUNTIME: "1"
-        run: bun run release:desktop "$appVersion" --auto
-      - name: 校验 macOS 产物与摘要一致
-        env:
-          releaseDir: build/desktop/releases/macArm64/${{ needs.prepare.outputs.version }}
-        run: |
-          set -euo pipefail
-          test -s "$releaseDir/toonflow-${appVersion}-macos-arm64.pkg"
-          test -s "$releaseDir/stable-macos-arm64-update.json"
-          test -s "$releaseDir/stable-macos-arm64-checksum.json"
-          bun -e '
-          import { readdirSync, statSync } from "node:fs";
-          import { join } from "node:path";
-          const dir = process.env.releaseDir!;
-          if (readdirSync(dir).some(name => name.endsWith(".patch"))) {
-            throw new Error("macOS 发布目录不应包含失效的 .patch 文件");
-          }
-          const manifest = await Bun.file(join(dir, "stable-macos-arm64-update.json")).json();
-          const artifact = manifest?.artifact;
-          if (typeof artifact?.file !== "string" || !artifact.file.endsWith(".tar.zst")
-            || !Number.isSafeInteger(artifact.size) || artifact.size <= 0
-            || typeof artifact.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(artifact.sha256)) {
-            throw new Error("macOS 清单缺少有效 artifact.file/size/sha256");
-          }
-          const archivePath = join(dir, artifact.file);
-          if (statSync(archivePath).size !== artifact.size) throw new Error("macOS 归档大小与清单不一致");
-          const digest = new Bun.CryptoHasher("sha256");
-          for await (const chunk of Bun.file(archivePath).stream()) digest.update(chunk);
-          if (digest.digest("hex") !== artifact.sha256) throw new Error("macOS 归档 SHA-256 与清单不一致");
-          '
-          ls -lh "$releaseDir"
-      - name: 上传构建产物
-        id: artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: toonflow-${{ needs.prepare.outputs.version }}-macArm64-unsigned
-          path: build/desktop/releases/macArm64/${{ needs.prepare.outputs.version }}/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
-      - name: 输出下载链接
-        env:
-          artifactUrl: ${{ steps.artifact.outputs.artifact-url }}
-          artifactTarget: macArm64
-        run: |
-          printf '[下载 Toonflow %s · %s（未签名）](%s)\n' "$appVersion" "$artifactTarget" "$artifactUrl" >> "$GITHUB_STEP_SUMMARY"
-
   publish-release:
-    name: 原子发布双端资产到 Release
-    needs: [prepare, build-windows, build-macos]
-    # 仅双端都构建成功时统一通过 Draft 原子发布，防止 /releases/latest 出现单端 404 窗口。
-    if: ${{ needs.prepare.outputs.shouldPublish == 'true' && needs.build-windows.result == 'success' && needs.build-macos.result == 'success' }}
+    name: 原子发布 Windows 资产到 Release
+    needs: [prepare, build-windows]
+    # Mac 由 CircleCI 构建，发布 Windows 资产无需等待 Mac 产物。
+    if: ${{ needs.build-windows.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v7
@@ -320,37 +229,30 @@ jobs:
           name: toonflow-${{ needs.prepare.outputs.version }}-windowsX64-unsigned
       - uses: actions/download-artifact@v7
         with:
-          path: distMac
-          name: toonflow-${{ needs.prepare.outputs.version }}-macArm64-unsigned
-      - uses: actions/download-artifact@v7
-        with:
           path: notes
           name: release-notes-${{ needs.prepare.outputs.version }}
-      - name: 汇总双端资产并原子发布 Release
+      - name: 校验 Windows 资产并原子发布 Release
         env:
           GH_TOKEN: ${{ github.token }}
           appVersion: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          test -s "distWin/toonflow-${appVersion}-Setup.exe"
-          test -s "distWin/stable-win-x64-update.json"
-          test -s "distWin/stable-win-x64-checksum.json"
-          test -s "distMac/toonflow-${appVersion}-macos-arm64.pkg"
-          test -s "distMac/stable-macos-arm64-update.json"
-          test -s "distMac/stable-macos-arm64-checksum.json"
           test -s "notes/releaseNotes.md"
-
-          rm -rf distAll
-          mkdir -p distAll
-          for file in distWin/* distMac/*; do
-            name="$(basename "$file")"
-            if [ -e "distAll/$name" ]; then
-              echo "双端产物存在同名冲突：$name" >&2
-              exit 1
-            fi
-            cp -- "$file" "distAll/$name"
+          manifest="distWin/stable-win-x64-update.json"
+          archive="$(jq -er '.artifact.file' "$manifest")"
+          if [[ ! "$archive" =~ ^stable-win-x64-[a-zA-Z0-9._-]+\.tar\.zst$ ]]; then
+            echo "Windows 更新清单中的归档文件名无效" >&2
+            exit 1
+          fi
+          assets=(
+            "distWin/toonflow-${appVersion}-Setup.exe"
+            "$manifest"
+            "distWin/stable-win-x64-checksum.json"
+            "distWin/$archive"
+          )
+          for file in "${assets[@]}"; do
+            test -s "$file"
           done
-          ls -lh distAll
 
           tag="v$appVersion"
           tmpDir="$(mktemp -d)"
@@ -396,7 +298,7 @@ jobs:
             fi
           fi
 
-          gh release upload "$tag" distAll/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
 
           # 切换 latest 前比较线上最新正式版本，防止旧版本覆盖 latest。
           makeLatest=0
