@@ -2,6 +2,7 @@ name: Release Toonflow
 run-name: Release Toonflow ${{ github.event_name == 'push' && github.ref_name || (startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version)) }}
 
 on:
+  # Mac 由 CircleCI 打包，GitHub 仅保留手动触发，避免推送 tag 时重复打包 Mac。
   workflow_dispatch:
     inputs:
       version:
@@ -11,9 +12,6 @@ on:
       ref:
         description: 留空使用当前选择的版本；签名构建要求与所选工作流版本为同一提交
         type: string
-  push:
-    tags:
-      - "v*"
 
 permissions:
   contents: read
