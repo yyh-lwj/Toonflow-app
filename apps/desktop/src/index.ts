@@ -504,8 +504,10 @@ async function start() {
         });
 
         // SWP_FRAMECHANGED 让 SDK 重新计算自绘标题栏的客户区，保留位置、大小、层级和焦点。
-        function refreshFrame() {
-          const refreshed = timed("refresh", () => native.SetWindowPos(window, null, 0, 0, 0, 0, 0x37));
+        // 运行期跨输入队列时让窗口线程自行处理，避免 Bun 等待窗口消息。启动时仍按原顺序应用样式。
+        const asyncWindowPos = 0x4000;
+        function refreshFrame(flags = 0) {
+          const refreshed = timed("refresh", () => native.SetWindowPos(window, null, 0, 0, 0, 0, 0x37 | flags));
           if (!refreshed) console.warn("刷新窗口边框失败");
           return refreshed;
         }
@@ -518,8 +520,8 @@ async function start() {
         }
 
         const alignmentDelay = 80;
-        const frameCheckInterval = 1000;
-        const settledCheckInterval = 5000;
+        // 只改外框时 Windows 可能不发移动或缩放事件。恢复后短时复查，稳定后只留低频兜底。
+        const recheckDelays = [1000, 5000, 30000];
         const autoHideInset = 2;
         let refreshedBounds = "";
         // WINDOWINFO 的 rcWindow、rcClient 和 MONITORINFO 的 rcWork 均为虚拟桌面坐标。
@@ -530,69 +532,68 @@ async function start() {
         const monitorInfo = new Int32Array(10);
         monitorInfo[0] = monitorInfo.byteLength;
         const currentBounds = () => `${windowInfo.subarray(1, 9)}/${monitorInfo.subarray(5, 9)}`;
-        function alignMaximizedWindow(settled = true) {
-          // 复核包含状态判断和可能的调整、刷框，分项耗时不可累加。
-          timed("check", () => checkWindowBounds(settled));
+        function alignMaximizedWindow(step = 0) {
+          if (isClosing) return;
+          alignmentTimer = undefined;
+          timed("check", () => {
+            // Electrobun 2.0.7 的 isVisible 会同步等窗口线程。直接从同一份 WINDOWINFO 取顶层窗口状态和边界。
+            if (native.GetWindowInfo(window, ptr(windowInfo))) {
+              const style = windowInfo[9];
+              // 依次检查 WS_MAXIMIZE、WS_MINIMIZE、WS_VISIBLE。全屏沿用 SDK 的 WS_POPUP 与 WS_OVERLAPPEDWINDOW 判断。
+              const fullScreen = Boolean(style & 0x80000000) && !(style & 0x00cf0000);
+              if (!(style & 0x01000000) || (style & 0x20000000) || !(style & 0x10000000) || fullScreen) {
+                refreshedBounds = "";
+                return;
+              }
+              checkWindowBounds();
+            }
+            // 短暂读不到边界也按同一节奏退避。复核中若有新事件，优先保留它排好的 80ms 定时器。
+            if (isClosing || alignmentTimer !== undefined) return;
+            const nextStep = Math.min(step + 1, recheckDelays.length - 1);
+            alignmentTimer = setTimeout(() => alignMaximizedWindow(nextStep), recheckDelays[step]);
+          });
         }
-        function checkWindowBounds(settled: boolean) {
-          if (isClosing || !mainWindow.isMaximized() || mainWindow.isMinimized() || !mainWindow.isVisible() || mainWindow.isFullScreen()) {
+        function checkWindowBounds() {
+          const [, left, top, right, bottom, clientLeft, clientTop, clientRight, clientBottom] = windowInfo;
+          // 恢复动画开始时最大化标记可能已生效，但窗口仍停在最小化位置。
+          if (clientRight <= clientLeft) return;
+          // 上下排列时顶部可能越过一整屏。优先相信贴底的最后一行，底边也错位时再用外框选屏。
+          lastRow[0] = clientLeft;
+          lastRow[1] = clientBottom - 1;
+          lastRow[2] = clientRight;
+          lastRow[3] = clientBottom;
+          const bottomMonitor = native.MonitorFromRect(ptr(lastRow), 0);
+          if (!bottomMonitor || !native.GetMonitorInfoW(bottomMonitor, ptr(monitorInfo)) || clientBottom !== monitorInfo[8]) {
+            const nearest = native.MonitorFromRect(ptr(outerFrame), 2);
+            if (!nearest || !native.GetMonitorInfoW(nearest, ptr(monitorInfo))) return;
+          }
+          const [, , , , , workLeft, workTop, workRight, workBottom] = monitorInfo;
+          // 跨 DPI 后 WINDOWINFO 的边框字段可能仍是旧屏的值，从当前外框与客户区量取。
+          const borderX = clientLeft - left;
+          const borderY = clientBottom > clientTop ? bottom - clientBottom : borderX;
+          const frameTop = workTop - borderY;
+          // 保留系统给自动隐藏任务栏的微小间隙，位置稳定后才调整外框。
+          const adjustFrame = Math.max(
+            Math.abs(clientLeft - workLeft), Math.abs(top - frameTop),
+            Math.abs(clientRight - workRight), Math.abs(clientBottom - workBottom),
+          ) > autoHideInset;
+          if (!adjustFrame && clientTop === workTop) {
             refreshedBounds = "";
             return;
           }
-          let nextInterval = frameCheckInterval;
-          try {
-            if (!native.GetWindowInfo(window, ptr(windowInfo))) return;
-            const [, left, top, right, bottom, clientLeft, clientTop, clientRight, clientBottom] = windowInfo;
-            // 恢复动画开始时最大化标记可能已生效，但窗口仍停在最小化位置。
-            if (clientRight <= clientLeft) return;
-            // 上下排列时顶部可能越过一整屏。优先相信贴底的最后一行，底边也错位时再用外框选屏。
-            lastRow[0] = clientLeft;
-            lastRow[1] = clientBottom - 1;
-            lastRow[2] = clientRight;
-            lastRow[3] = clientBottom;
-            const bottomMonitor = native.MonitorFromRect(ptr(lastRow), 0);
-            if (!bottomMonitor || !native.GetMonitorInfoW(bottomMonitor, ptr(monitorInfo)) || clientBottom !== monitorInfo[8]) {
-              const nearest = native.MonitorFromRect(ptr(outerFrame), 2);
-              if (!nearest || !native.GetMonitorInfoW(nearest, ptr(monitorInfo))) return;
-            }
-            const [, , , , , workLeft, workTop, workRight, workBottom] = monitorInfo;
-            // 跨 DPI 后 WINDOWINFO 的边框字段可能仍是旧屏的值，从当前外框与客户区量取。
-            const borderX = clientLeft - left;
-            const borderY = clientBottom > clientTop ? bottom - clientBottom : borderX;
-            const frameTop = workTop - borderY;
-            // 保留系统给自动隐藏任务栏的微小间隙。动画期间先处理黑边，位置稳定后才调整外框。
-            const adjustFrame = settled && Math.max(
-              Math.abs(clientLeft - workLeft), Math.abs(top - frameTop),
-              Math.abs(clientRight - workRight), Math.abs(clientBottom - workBottom),
-            ) > autoHideInset;
-            if (!adjustFrame && clientTop === workTop) {
-              refreshedBounds = "";
-              nextInterval = settledCheckInterval;
+          // 异步提交后立即读回可能仍是旧位置。按本次请求的边界去重，后续事件再读取实际位置。
+          const bounds = currentBounds();
+          if (bounds === refreshedBounds) return;
+          if (adjustFrame) {
+            const width = workRight - workLeft + borderX + (right - clientRight);
+            const height = workBottom - workTop + 2 * borderY;
+            if (!timed("adjust", () => native.SetWindowPos(window, null, workLeft - borderX, frameTop, width, height, 0x14 | asyncWindowPos))) {
+              console.warn("恢复最大化窗口边界失败");
               return;
-            }
-            if (refreshedBounds && currentBounds() === refreshedBounds) {
-              nextInterval = settledCheckInterval;
-              return;
-            }
-            if (adjustFrame) {
-              const width = workRight - workLeft + borderX + (right - clientRight);
-              const height = workBottom - workTop + 2 * borderY;
-              if (!timed("adjust", () => native.SetWindowPos(window, null, workLeft - borderX, frameTop, width, height, 0x14))) {
-                console.warn("恢复最大化窗口边界失败");
-                return;
-              }
-            }
-            // 窗口就位后让 SDK 按当前屏重算客户区，不切换窗口状态。
-            if (!refreshFrame()) return;
-            // 仅忽略刷新后边界未变的移动和尺寸事件，不能用冷却时间跳过下一次跨屏或恢复。
-            if (settled && native.GetWindowInfo(window, ptr(windowInfo))) refreshedBounds = currentBounds();
-          } finally {
-            // 只改外框而客户区不变时 Windows 不发 move/resize。仅在可见的最大化窗口低频复核，稳定后拉长到 5000ms。
-            if (settled && !isClosing) {
-              clearTimeout(alignmentTimer);
-              alignmentTimer = setTimeout(alignMaximizedWindow, nextInterval);
             }
           }
+          // 窗口就位后让 SDK 按当前屏重算客户区，不切换窗口状态。
+          if (refreshFrame(asyncWindowPos)) refreshedBounds = bounds;
         }
         // 跨屏时位置、尺寸和显示器事件会接连到达，等最后一次变化稳定后再检查。
         function queueAlignment() {
@@ -601,9 +602,8 @@ async function start() {
           alignmentTimer = setTimeout(alignMaximizedWindow, alignmentDelay);
         }
         scheduleWindowAlignment = () => {
-          // 从任务栏恢复时尽早纠正，动画和 DPI 切换结束后再按最终位置复核。
+          // 聚焦、恢复和换屏常在同一轮消息里到达，回调里只排队，不同步调用窗口 API。
           refreshedBounds = "";
-          alignMaximizedWindow(false);
           queueAlignment();
         };
         mainWindow.on("move", () => timed("move", queueAlignment));

@@ -9,12 +9,14 @@ import { publicWeb } from "@/stores/multiTenant";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 type BalanceSnapshot = { accountId: string; balance: ProviderBalance | null; revision: number };
+// 列表和订阅也要有等待上限，避免连接卡住后整轮刷新或订阅一直无法恢复。
+const balanceTimeout = 25000;
 
 async function getProviderBalance(providerId: string, signal?: AbortSignal) {
   const entry = providerBalances.value.find(item => item.id === providerId);
   const { data } = await axios.post<{ code: number; data: BalanceSnapshot; message?: string }>("/api/ai/media/balance", {
     providerId,
-  }, { signal, timeout: 25000, headers: { "x-toonflow-workspace": "1" } });
+  }, { signal, timeout: balanceTimeout, headers: { "x-toonflow-workspace": "1" } });
   if (data.code !== 200) throw new Error(data.message || "余额查询失败，请重试");
   if (entry && !signal?.aborted && providerBalances.value.includes(entry)) {
     if (entry.accountId !== data.data.accountId) entry.revision = -1;
@@ -77,7 +79,7 @@ export function useProviderBalances() {
   let subscriptionTimer: ReturnType<typeof setTimeout> | undefined;
   let reconnectDelay = 1000;
   let disposed = false;
-  let refreshRequested = false;
+  let retryPending = false;
 
   function syncProviders() {
     if (publicWeb.value) { providerBalances.value = []; return; }
@@ -106,7 +108,7 @@ export function useProviderBalances() {
     // 新的事件流上本来就没有订阅，没有账户时不用发。
     if (!stream || key === subscribed || (!ids.length && !subscribed.startsWith(`${stream}:`))) return;
     subscribed = key;
-    axios.put("/api/ai/media/balanceSubscribe", { stream, accountIds: ids }, { headers: { "x-toonflow-workspace": "1" } }).then(() => {
+    axios.put("/api/ai/media/balanceSubscribe", { stream, accountIds: ids }, { timeout: balanceTimeout, headers: { "x-toonflow-workspace": "1" } }).then(() => {
       reconnectDelay = 1000;
     }, () => {
       if (disposed || subscribed !== key) return;
@@ -131,14 +133,12 @@ export function useProviderBalances() {
   }
 
   async function refresh() {
-    if (disposed || publicWeb.value || document.visibilityState === "hidden") return;
-    if (request) { refreshRequested = true; return; }
-    refreshRequested = false;
+    if (request || disposed || publicWeb.value || document.visibilityState === "hidden") return;
     const controller = new AbortController();
     request = controller;
     const finish = startTiming("balance");
     try {
-      const { data } = await axios.get<{ code: number; data: BalanceProvider[] }>("/api/providers/media/list", { signal: controller.signal });
+      const { data } = await axios.get<{ code: number; data: BalanceProvider[] }>("/api/providers/media/list", { signal: controller.signal, timeout: balanceTimeout });
       if (controller.signal.aborted) return;
       if (data.code !== 200 || !Array.isArray(data.data)) throw new Error("读取媒体供应商失败");
       providers = data.data;
@@ -161,20 +161,27 @@ export function useProviderBalances() {
       finish?.();
       if (request === controller) {
         request = undefined;
-        if (refreshRequested && !controller.signal.aborted) scheduleRefresh();
+        if (retryPending) retryConnection();
       }
     }
   }
 
   function retryConnection() {
     if (disposed || publicWeb.value) return;
+    // 只有列表或订阅失败才补一轮。上一轮未结束时，等它释放连接再开始退避。
+    retryPending = true;
+    if (request) return;
     clearTimeout(timer);
-    timer = setTimeout(() => void refresh(), reconnectDelay);
+    timer = setTimeout(() => {
+      retryPending = false;
+      void refresh();
+    }, reconnectDelay);
     reconnectDelay = Math.min(reconnectDelay * 2, 30000);
   }
 
   function scheduleRefresh() {
-    if (publicWeb.value || document.visibilityState === "hidden") return;
+    // 反复聚焦、切回前台复用当前刷新，也不能把重连退避缩短成 200ms。手动查询仍走单账户入口。
+    if (request || retryPending || publicWeb.value || document.visibilityState === "hidden") return;
     clearTimeout(timer);
     // ACT: 合并同一次窗口显示事件；多画布共用工作区这一处监听。
     timer = setTimeout(() => void refresh(), 200);
@@ -187,7 +194,7 @@ export function useProviderBalances() {
     request?.abort();
     for (const request of balanceRequests.values()) request.controller.abort();
     request = undefined;
-    refreshRequested = false;
+    retryPending = false;
     syncProviders();
     subscribe();
     scheduleRefresh();

@@ -169,7 +169,14 @@ export type NodeMediaTaskOptions = {
   onStatus?: (status: NodeMediaTaskStatus) => void | Promise<void>;
   isCancelled?: () => boolean;
 };
-type PendingMediaTask = { directory: string; failedAt?: number; resume?: boolean; onStatus?: NodeMediaTaskOptions["onStatus"]; finish: (result: MediaTaskResult) => void; fail: (error: unknown) => void };
+type PendingMediaTask = {
+  directory: string;
+  retry?: { failedAt: number; delay: number; nextAt: number };
+  resume?: boolean;
+  onStatus?: NodeMediaTaskOptions["onStatus"];
+  finish: (result: MediaTaskResult) => void;
+  fail: (error: unknown) => void;
+};
 const mediaTasksKey = Symbol.for("toonflow.nodeMediaTasks.v2");
 const mediaTasksHost = globalThis as typeof globalThis & { [mediaTasksKey]?: ReturnType<typeof createMediaTasks> };
 // ACT: 图片、视频等独立 UMD 共用短轮询；每批最多 100 项，不按节点占用长连接。
@@ -191,7 +198,10 @@ function createMediaTasks() {
     try {
       const groups = new Map([...pending.values()].map(task => [JSON.stringify([task.directory, !!task.resume]), { directory: task.directory, resume: !!task.resume }]));
       for (const { directory, resume } of groups.values()) {
-        const taskIds = [...pending].filter(([, task]) => task.directory === directory && !!task.resume === resume).map(([id]) => id);
+        // 只跳过还在退避的任务，其他目录、正常任务和新提交的任务仍按原节奏查询。
+        const now = Date.now();
+        const taskIds = [...pending].filter(([, task]) => task.directory === directory && !!task.resume === resume
+          && (!task.retry || task.retry.nextAt <= now)).map(([id]) => id);
         for (let offset = 0; offset < taskIds.length; offset += 100) {
           const batch = taskIds.slice(offset, offset + 100).filter(id => pending.has(id));
           if (!batch.length) continue;
@@ -215,7 +225,7 @@ function createMediaTasks() {
               const item = byId.get(id);
               if (!item) throw new Error("生成任务响应不完整，请重试");
               task.resume = false;
-              task.failedAt = undefined;
+              task.retry = undefined;
               const finishApply = startNodeTiming("pollApply");
               try { await task.onStatus?.(item); }
               catch (error) { task.fail(error); continue; }
@@ -242,8 +252,16 @@ function createMediaTasks() {
               if (!task || task !== waitingTasks.get(id)) continue;
               if (rejected) { task.fail(error); continue; }
               // ACT: 没有响应或 5xx 按临时断线处理，最多等 90 秒，不因几次快速失败取消已经提交的生成。
-              task.failedAt ??= Date.now();
-              if (task.failedAt + 90000 <= Date.now()) task.fail(Object.assign(error instanceof Error ? error : new Error("生成状态查询中断"), { mediaTaskDisconnected: true }));
+              const now = Date.now();
+              const failedAt = task.retry?.failedAt ?? now;
+              const deadline = failedAt + 90000;
+              if (now >= deadline) {
+                task.fail(Object.assign(error instanceof Error ? error : new Error("生成状态查询中断"), { mediaTaskDisconnected: true }));
+                continue;
+              }
+              // 临时失败后间隔 2、4、8 秒再查，保留原断线期限和恢复标记。成功后清除退避。
+              const delay = Math.min((task.retry?.delay ?? 1000) * 2, 8000);
+              task.retry = { failedAt, delay, nextAt: Math.min(now + delay, deadline) };
             }
           }
         }

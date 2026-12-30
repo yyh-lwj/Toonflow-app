@@ -158,11 +158,14 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
           const nextStartedAt = Math.min(progress.value?.startedAt ?? Infinity, Date.now() - value.elapsed);
           if (nextStartedAt !== progress.value?.startedAt) progress.value = { startedAt: nextStartedAt };
         }
-        const before = JSON.stringify([task.state, task.resumable, task.providerData]);
-        if (value.state) task.state = value.state;
-        if (value.resumable !== undefined) task.resumable = value.resumable;
-        if (value.providerData !== undefined) task.providerData = value.providerData;
-        if (before !== JSON.stringify([task.state, task.resumable, task.providerData])) {
+        // 每次回包都会生成新对象。先比较再写入，避免相同的恢复数据反复唤醒画布整节点序列化监听。
+        const state = value.state ?? task.state;
+        const resumable = value.resumable ?? task.resumable;
+        const dataChanged = value.providerData !== undefined && JSON.stringify(value.providerData) !== JSON.stringify(task.providerData);
+        if (state !== task.state || resumable !== task.resumable || dataChanged) {
+          task.state = state;
+          if (resumable !== undefined) task.resumable = resumable;
+          if (dataChanged) task.providerData = value.providerData;
           const current = getPersistence?.();
           if (!current) throw new Error("画布已关闭，无法保存任务状态");
           const finish = startNodeTiming("pollSave");
