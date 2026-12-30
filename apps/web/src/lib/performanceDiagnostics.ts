@@ -21,8 +21,10 @@ let summarize: ((events: WindowEvent[]) => string) | undefined;
 
 // 复用已有交互采样。只有真正移动位图的帧才会进入快照分桶，回退后不会持续计入。
 let snapshotFrame = false;
-export function markSnapshotFrame() {
+let sampleMove: typeof markSnapshotFrame | undefined;
+export function markSnapshotFrame(time: number, first: boolean, edges: number, duration: number): void {
   snapshotFrame = true;
+  sampleMove?.(time, first, edges, duration);
 }
 
 export function startTiming(name: Kind) {
@@ -103,6 +105,22 @@ export function registerPerformanceDiagnostics() {
   const intervals: number[] = [];
   let period = 1000 / 60, samples = 0, sampledMs = 0, worst = 0, over50 = 0, over100 = 0;
   let previous: number | undefined, frame: number | undefined, activeUntil = 0;
+  // 保留旧分桶供同机对比。另计同一次拖动中连续两帧都在移动的间隔，排除建图、松手和停顿。
+  // tick 与拖动回调在同一帧的顺序不固定，用 rAF 时间戳核对上一帧，不能把两次输入的间隔当帧耗时。
+  const moveBins = new Float64Array(1001);
+  let priorTick: number | undefined, latestTick: number | undefined, lastMove: number | undefined;
+  let moveSamples = 0, maxMove = 0, maxEdges = 0;
+  sampleMove = (time, first, edges, duration) => {
+    maxEdges = Math.max(maxEdges, edges);
+    if (first) { lastMove = undefined; return; }
+    maxMove = Math.max(maxMove, duration);
+    const before = latestTick === time ? priorTick : previous;
+    if (lastMove !== undefined && lastMove === before && time > lastMove && time - lastMove < 10000) {
+      moveBins[Math.min(1000, Math.round(time - lastMove))]++;
+      moveSamples++;
+    }
+    lastMove = time;
+  };
   function tick(now: number) {
     frame = undefined;
     if (visibleSince === Infinity || document.hidden) return;
@@ -131,6 +149,9 @@ export function registerPerformanceDiagnostics() {
       if (samples % 20 === 0) period = [...intervals].sort((a, b) => a - b)[Math.floor(intervals.length / 2)]!;
     }
     snapshotFrame = false;
+    // 超过一秒的慢帧可能正好结束采样窗口，同帧稍后执行的移动回调仍要拿到它的起点。
+    priorTick = previous;
+    latestTick = now;
     if (now >= activeUntil) { previous = undefined; return; }
     previous = now;
     frame = requestAnimationFrame(tick);
@@ -142,6 +163,7 @@ export function registerPerformanceDiagnostics() {
   }
   function pause() {
     snapshotFrame = false;
+    lastMove = priorTick = latestTick = undefined;
     visibleSince = Infinity;
     if (frame !== undefined) cancelAnimationFrame(frame);
     frame = previous = undefined;
@@ -186,6 +208,7 @@ export function registerPerformanceDiagnostics() {
       const quantile = (p: number) => percentile(p, snapshotBins, snapshotSamples);
       const max = (name: Kind) => round(totals.get(name)?.max ?? 0);
       lines.push(`快照帧${snapshotSamples} p95/p99=${quantile(.95)}/${quantile(.99)}ms 慢${snapshotSlow} 拖动首帧/收尾最长${max("dragFirst")}/${max("dragEnd")}ms`);
+      lines.push(`连续移动${moveSamples}帧 p95/p99=${percentile(.95, moveBins, moveSamples)}/${percentile(.99, moveBins, moveSamples)}ms 同步最长${round(maxMove)}ms 动态边最多${maxEdges}条 历史/序列化最长${max("history")}/${max("serialize")}ms`);
     }
     // 对最近 120 个慢帧中最慢的 3 个补充窗口关联，重复导出不改动原计数。
     const ordered = [...frames].sort((a, b) => b.duration - a.duration);
@@ -211,6 +234,7 @@ export function registerPerformanceDiagnostics() {
     window.removeEventListener("pagehide", pause);
     window.removeEventListener("pageshow", visibility);
     delete host[key];
+    sampleMove = undefined;
     summarize = undefined;
   };
 }

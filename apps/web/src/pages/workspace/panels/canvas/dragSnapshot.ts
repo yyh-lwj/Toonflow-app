@@ -10,6 +10,7 @@ type Member = { node: GraphNode; el?: HTMLElement; startComputedX: number; start
 type Box = { x: number; y: number; width: number; height: number };
 type Failure = "snapshotNode" | "snapshotMedia" | "snapshotPixels" | "snapshotTime" | "snapshotEdge" | "snapshotDraw";
 type Context = CanvasRenderingContext2D;
+type Viewport = { x: number; y: number; zoom: number };
 
 function fail(reason: Failure): never {
   throw reason;
@@ -194,70 +195,98 @@ function crossingPath(edge: GraphEdge, original: SVGPathElement, fromMoving: boo
   return path;
 }
 
-function prepareEdges(root: HTMLElement, edges: GraphEdge[], moving: ReadonlyMap<string, Member>, checkTime: () => void) {
-  const internal: SVGGElement[] = [];
-  const crossing: { original: SVGPathElement; group: SVGGElement; copy: SVGPathElement; path: ReturnType<typeof crossingPath> }[] = [];
-  const elements = new Map<string, SVGGElement>();
-  for (const el of root.querySelectorAll<SVGGElement>(".vue-flow__edges .vue-flow__edge")) {
-    checkTime();
-    const id = el.dataset.id || el.querySelector(".vue-flow__edge-path")?.id || el.id;
-    if (id) elements.set(id, el);
+// Vue Flow 每条边各有一个铺满画布的 SVG。只在接管和释放时切换原边显隐，移动中不改原树的路径。
+function prepareEdges(nodes: HTMLElement, edges: GraphEdge[], moving: ReadonlyMap<string, Member>, checkTime: () => void) {
+  const pane = nodes.parentElement;
+  if (!pane) fail("snapshotNode");
+  const ns = "http://www.w3.org/2000/svg";
+  function createLayer(zIndex: string) {
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("aria-hidden", "true");
+    // 按原边层级合并，裁剪到视口。长连线移出屏幕时不扩大合成层，也不裁掉负世界坐标。
+    Object.assign(svg.style, {
+      position: "absolute", inset: "0", width: "100%", height: "100%", overflow: "hidden", contain: "strict",
+      pointerEvents: "none", transformOrigin: "0 0", willChange: "transform", zIndex,
+    });
+    const world = document.createElementNS(ns, "g");
+    const internal = document.createElementNS(ns, "g");
+    world.append(internal);
+    svg.append(world);
+    return { svg, world, internal };
   }
+  const layers = new Map<string, ReturnType<typeof createLayer>>();
+  const originals: SVGGElement[] = [];
+  const crossing: { copy: SVGPathElement; path: ReturnType<typeof crossingPath> }[] = [];
+  // 没有相关边的拖动不扫描整棵画布 DOM，也不创建空图层。
+  const elements = new Map<string, SVGGElement>();
   for (const edge of edges) {
     checkTime();
     const from = moving.has(edge.source), to = moving.has(edge.target);
     if ((!from && !to) || edge.hidden || edge.sourceNode.hidden || edge.targetNode.hidden) continue;
+    if (!elements.size) {
+      for (const el of pane.querySelectorAll<SVGGElement>(".vue-flow__edges .vue-flow__edge")) {
+        checkTime();
+        const id = el.dataset.id || el.querySelector(".vue-flow__edge-path")?.id || el.id;
+        if (id) elements.set(id, el);
+      }
+    }
     const el = elements.get(edge.id);
-    if (!el) fail("snapshotEdge");
+    if (!el || !el.ownerSVGElement) fail("snapshotEdge");
     const style = getComputedStyle(el);
     if (style.display === "none" || style.visibility === "hidden") continue;
     const original = el.querySelector<SVGPathElement>(".vue-flow__edge-path");
     if (!original || el.hasAttribute("transform") || !["simplebezier", "default", "straight"].includes(edge.type || "default")) fail("snapshotEdge");
+    if (from !== to && (crossing.length >= maxCrossingEdges || edge.label)) fail("snapshotEdge");
+    const z = el.ownerSVGElement.style.zIndex;
+    let layer = layers.get(z);
+    if (!layer) layers.set(z, layer = createLayer(z));
+    // 复制显示内容，沿用线色、选中态、箭头及组内标签。去掉命中路径和身份，避免与真实边重复。
+    const group = el.cloneNode(true) as SVGGElement;
+    group.removeAttribute("id");
+    group.removeAttribute("data-id");
+    group.removeAttribute("tabindex");
+    group.querySelector(".vue-flow__edge-interaction")?.remove();
+    for (const child of group.querySelectorAll("[id]")) child.removeAttribute("id");
+    originals.push(el);
     if (from && to) {
-      internal.push(el);
-      continue;
+      layer.internal.append(group);
+    } else {
+      const copy = group.querySelector<SVGPathElement>(".vue-flow__edge-path")!;
+      crossing.push({ copy, path: crossingPath(edge, original, from) });
+      layer.world.append(group);
     }
-    if (crossing.length >= maxCrossingEdges || edge.label) fail("snapshotEdge");
-    const path = crossingPath(edge, original, from);
-    const group = document.createElementNS("http://www.w3.org/2000/svg", "g");
-    group.setAttribute("aria-hidden", "true");
-    group.style.pointerEvents = "none";
-    const copy = original.cloneNode(false) as SVGPathElement;
-    copy.removeAttribute("id");
-    copy.style.setProperty("pointer-events", "none", "important");
-    group.append(copy);
-    crossing.push({ original, group, copy, path });
   }
   return {
+    count: originals.length,
     attach() {
-      // 临时路径留在原 SVG 边组内，继承选中态、线色、箭头和显隐规则。
-      for (const { original, group } of crossing) {
-        original.after(group);
-        original.setAttribute("data-snapshot-original", "");
+      for (const { svg } of layers.values()) nodes.before(svg);
+      for (const el of originals) el.setAttribute("data-snapshot-original", "");
+    },
+    // 外层抵消画布变换，使裁剪框固定在屏幕上。内层还原世界坐标，只在起拖和视口平移时更新。
+    setViewport({ x, y, zoom }: Viewport) {
+      for (const { svg, world } of layers.values()) {
+        svg.style.transform = `scale(${1 / zoom}) translate(${-x}px, ${-y}px)`;
+        world.setAttribute("transform", `translate(${x} ${y}) scale(${zoom})`);
       }
     },
     move(dx: number, dy: number) {
-      for (const el of internal) {
-        if (!el.isConnected) fail("snapshotEdge");
-        el.setAttribute("transform", `translate(${dx} ${dy})`);
+      for (const el of originals) if (!el.isConnected) fail("snapshotEdge");
+      for (const { svg, internal } of layers.values()) {
+        if (!svg.isConnected) fail("snapshotEdge");
+        if (internal.firstChild) internal.setAttribute("transform", `translate(${dx} ${dy})`);
       }
-      for (const { original, copy, path } of crossing) {
-        if (!original.isConnected || !copy.isConnected) fail("snapshotEdge");
-        copy.setAttribute("d", path(dx, dy));
-      }
+      for (const { copy, path } of crossing) copy.setAttribute("d", path(dx, dy));
     },
     release() {
-      for (const el of internal) el.removeAttribute("transform");
-      for (const { original, group } of crossing) {
-        original.removeAttribute("data-snapshot-original");
-        group.remove();
-      }
+      for (const el of originals) el.removeAttribute("data-snapshot-original");
+      for (const { svg } of layers.values()) svg.remove();
     },
   };
 }
 
-export function createDragSnapshot(root: HTMLElement, moving: ReadonlyMap<string, Member>, edges: GraphEdge[], zoom: number,
+export function createDragSnapshot(root: HTMLElement, moving: ReadonlyMap<string, Member>, edges: GraphEdge[], viewport: Viewport,
   images: ReadonlyMap<string, () => HTMLImageElement | undefined>, invalidate: () => void) {
+  const { zoom } = viewport;
   const finish = startTiming("snapshotPrepare");
   const deadline = performance.now() + prepareMs;
   const checkTime = () => { if (performance.now() > deadline) fail("snapshotTime"); };
@@ -305,7 +334,8 @@ export function createDragSnapshot(root: HTMLElement, moving: ReadonlyMap<string
       if (!item.node.hidden) cards.push(readCard(item, zoom, images));
     }
     cards.sort((a, b) => a.z - b.z || Number(b.group) - Number(a.group));
-    lines = prepareEdges(root, edges, moving, checkTime);
+    lines = prepareEdges(layer, edges, moving, checkTime);
+    lines.setViewport(viewport);
     checkTime();
     const canvas = bitmap = document.createElement("canvas");
     canvas.width = width;
@@ -329,12 +359,20 @@ export function createDragSnapshot(root: HTMLElement, moving: ReadonlyMap<string
     resolution.addEventListener("change", invalidate);
     canvas.addEventListener("contextlost", invalidate);
     lines.attach();
-    layer.append(canvas);
+    // 与节点容器同级，沿用画布变换和原层级，移动时不改动节点容器内的 DOM。
+    layer.after(canvas);
     checkTime();
     finish?.(cards.length);
+    let lastX: number | undefined, lastY: number | undefined;
     return {
+      edgeCount: lines.count,
+      setViewport: lines.setViewport,
       move(dx: number, dy: number, currentZoom: number) {
         if (!canvas.isConnected || currentZoom !== zoom || window.devicePixelRatio !== dpr || ctx.isContextLost?.()) return false;
+        // 网格或吸附可能让连续输入落在同一位置，跳过重复的位移和曲线写入。
+        if (lastX === dx && lastY === dy) return true;
+        lastX = dx;
+        lastY = dy;
         // 父层已处理缩放与平移，只写同一世界差量，不再叠加视口原点。
         canvas.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
         lines?.move(dx, dy);

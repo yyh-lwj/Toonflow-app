@@ -691,14 +691,15 @@ export default function createMacAppUpdater(resourcesDirectory: string, lifecycl
           const alias = `stable-macos-${process.arch}-${next.hash}.pkg`;
           await downloadPackage(next.baseUrl, next.pkg, packageAssetName(next.baseUrl, alias, next.pkg.file), tempPath, progress => {
             updateProgress = progress;
+          }, async () => {
+            // 降级兜底仅校验包内发行标识与哈希，不执行公证校验。
+            const identity = JSON.parse(await readMacPackageIdentity(tempPath));
+            if (identity?.identifier !== appIdentifier || identity.channel !== "stable"
+              || identity.platform !== "macos" || identity.arch !== process.arch
+              || identity.version !== next.version || identity.hash !== next.hash) {
+              throw new Error(t`安装包版本与更新清单不一致`);
+            }
           });
-          // 降级兜底仅校验包内发行标识与哈希，不执行公证校验。
-          const identity = JSON.parse(await readMacPackageIdentity(tempPath));
-          if (identity?.identifier !== appIdentifier || identity.channel !== "stable"
-            || identity.platform !== "macos" || identity.arch !== process.arch
-            || identity.version !== next.version || identity.hash !== next.hash) {
-            throw new Error(t`安装包版本与更新清单不一致`);
-          }
           await rename(tempPath, pkgPath);
         }
         lifecycle.showItemInFolder(pkgPath);
@@ -728,17 +729,9 @@ export default function createMacAppUpdater(resourcesDirectory: string, lifecycl
       state.version = next.version;
       state.hash = next.hash;
       if (next.hash === info.hash) return state;
-      const prefix = `${info.channel}-macos-${process.arch}-`;
-      const artifactFile = next.artifact?.file;
-      if (typeof artifactFile !== "string" || !artifactFile.startsWith(prefix)
-        || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*\.tar\.zst$/.test(artifactFile)) {
-        throw new Error(t`更新清单不匹配当前应用`);
-      }
-      let artifact: packageAsset | undefined;
-      if (next.artifact.size !== undefined || next.artifact.sha256 !== undefined) {
-        if (!validAsset(next.artifact, artifactFile)) throw new Error(t`更新清单不匹配当前应用`);
-        artifact = { file: artifactFile, size: next.artifact.size, sha256: next.artifact.sha256 };
-      }
+      // 文件名和可选摘要已随清单逐源校验。
+      const artifactFile = next.artifact.file;
+      const artifact = next.artifact.sha256 ? next.artifact : undefined;
       const checksum = await readChecksumManifest(info, "macos", next.hash);
       const pkgName = `toonflow-${next.version}-macos-${process.arch}.pkg`;
       const pkg = validAsset(next.pkg, pkgName) ? next.pkg : undefined;
@@ -771,21 +764,22 @@ export default function createMacAppUpdater(resourcesDirectory: string, lifecycl
       }
       staging = await mkdtemp(join(paths.cache, "staging-"));
       const archivePath = join(staging, target.artifactFile);
+      const tarPath = join(staging, "app.tar");
+      const { checksum } = target;
+      // 旧清单可能没有压缩包摘要，解压失败或 tar 校验不符都要换源重下。
       await downloadArtifact(target.baseUrl, target.artifactFile, archivePath, progress => {
         updateProgress = progress;
-      }, target.artifact);
-
-      const compressed = await file(archivePath).arrayBuffer();
-      const tarBytes = Bun.zstdDecompressSync(new Uint8Array(compressed));
-      if (tarBytes.byteLength > maxTarSize || tarBytes.byteLength !== target.checksum.tarSize) {
-        throw new Error(t`更新归档大小与校验清单不一致`);
-      }
-      const tarSha256 = createHash("sha256").update(tarBytes).digest("hex");
-      if (tarSha256 !== target.checksum.tarSha256) {
-        throw new Error(t`更新归档校验失败`);
-      }
-      const tarPath = join(staging, "app.tar");
-      await write(tarPath, tarBytes);
+      }, target.artifact, async () => {
+        const compressed = await file(archivePath).arrayBuffer();
+        const tarBytes = Bun.zstdDecompressSync(new Uint8Array(compressed));
+        if (tarBytes.byteLength > maxTarSize || tarBytes.byteLength !== checksum.tarSize) {
+          throw new Error(t`更新归档大小与校验清单不一致`);
+        }
+        if (createHash("sha256").update(tarBytes).digest("hex") !== checksum.tarSha256) {
+          throw new Error(t`更新归档校验失败`);
+        }
+        await write(tarPath, tarBytes);
+      });
       await rm(archivePath, { force: true });
 
       // 使用 UTF-8 locale 避免 bsdtar 把中文等非 ASCII 文件名转义为八进制反斜杠序列而被误拒。
@@ -832,8 +826,8 @@ export default function createMacAppUpdater(resourcesDirectory: string, lifecycl
         bundleName,
         identifier: local.identifier,
         channel: local.channel,
-        tarSha256,
-        tarSize: tarBytes.byteLength,
+        tarSha256: checksum.tarSha256,
+        tarSize: checksum.tarSize,
         createdAt: Date.now(),
       };
       await writeAtomic(join(readyBundleDir, "meta.json"), JSON.stringify(meta));

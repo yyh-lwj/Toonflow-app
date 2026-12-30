@@ -56,6 +56,8 @@ export function fitGroupBounds(nodes: GraphNode[], groups: Set<GraphNode>) {
 }
 
 export function finishGroupDrag(nodes: GraphNode[], draggedNodes: GraphNode[]) {
+  // 没有分组就没有归属和边界要调整，松手时跳过全画布的祖先查找和矩形构造。
+  if (!nodes.some(node => node.type === "canvasGroup")) return;
   const byId = new Map(nodes.map(node => [node.id, node]));
   const affected = new Set<GraphNode>();
   function ancestors(node: GraphNode) {

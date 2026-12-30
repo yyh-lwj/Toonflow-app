@@ -551,7 +551,7 @@ function ensureDragNodeState(node: GraphNode) {
 }
 
 // 第二批：逐节点 DOM transform 直写，完全旁路 Vue 响应式；松手时再一次性批写回 node.position。
-function flushDragVisualFrame() {
+function flushDragVisualFrame(frameTime?: number) {
   if (dragFrame !== undefined) {
     cancelAnimationFrame(dragFrame);
     dragFrame = undefined;
@@ -569,10 +569,12 @@ function flushDragVisualFrame() {
     nodeAlignment.snap(moved, false);
     return;
   }
-  paintBypassFrame(false);
+  paintBypassFrame(false, frameTime);
 }
 
-function paintBypassFrame(final: boolean) {
+function paintBypassFrame(final: boolean, frameTime?: number) {
+  // 同步更新耗时与相邻动画帧间隔分开记录，后者还包含浏览器绘制和其他任务。
+  const started = frameTime !== undefined && snapshotEnabled ? performance.now() : 0;
   const finishCompose = startTiming("dragCompose");
   const lead = getLeadDelta();
   // 位图、逐节点回退、边、框选和末次坐标提交共用这一次吸附。
@@ -590,7 +592,7 @@ function paintBypassFrame(final: boolean) {
   const zoom = candidate ? flow.viewport.value.zoom : 1;
   if (snapshotPending && uniform && root && !final) {
     const sequence = dragSequence;
-    snapshot = createDragSnapshot(root, dragStates, flow.edges.value, zoom, dragImages, () => {
+    snapshot = createDragSnapshot(root, dragStates, flow.edges.value, flow.viewport.value, dragImages, () => {
       if (sequence === dragSequence && root === canvasElement.value) invalidateSnapshot();
     });
   }
@@ -600,9 +602,7 @@ function paintBypassFrame(final: boolean) {
     catch { painted = false; }
   }
   if (painted) {
-    if (!final) markSnapshotFrame();
     if (snapshotPending) root?.setAttribute("data-drag-snapshot", "active");
-    snapshotPending = false;
   } else {
     // 先把真节点补到当前帧，再移除代理和临时边。失败只切换绘制方式，旁路和历史分组一直保留到松手。
     for (const state of dragStates.values()) {
@@ -615,6 +615,10 @@ function paintBypassFrame(final: boolean) {
     if (snapshot || snapshotPending) releaseSnapshot();
   }
   if (selectionBoxElement) selectionBoxElement.style.translate = `${dx}px ${dy}px`;
+  if (painted && snapshot) {
+    if (frameTime !== undefined) markSnapshotFrame(frameTime, snapshotPending, snapshot.edgeCount, performance.now() - started);
+    snapshotPending = false;
+  }
   finishCompose?.(dragStates.size);
   finishDragFirst?.(dragStates.size);
   finishDragFirst = undefined;
@@ -1988,6 +1992,8 @@ onScopeDispose(() => elementSaveWatchers.forEach((stop) => stop()));
 // ACT: 多选时移动视口暂停连线动画；直接写根元素属性，不经响应式，避免每次切换都重渲整个画布页并波及 VueFlow 插槽内的面板。
 const resumeEdgeAnimations = debounce(() => { canvasElement.value?.removeAttribute("data-moving-selection"); }, 150);
 watch(() => [viewport.value.x, viewport.value.y, viewport.value.zoom], () => {
+  // 边缘自动平移或触控板平移时同步临时边的裁剪框，即使本帧没有新的位置事件。
+  snapshot?.setViewport(viewport.value);
   // 多租户窗口各自记住视口，仅平移、缩放不争用共享画布的写锁。实际编辑仍保存完整快照。
   if (!publicWeb.value && !saveError) scheduleCanvasSave(true);
   // ACT: 视口平移缩放只改 transform，传送到 body 的节点弹层（popper）收不到滚动事件而停在原地。
@@ -2771,7 +2777,7 @@ const defaultEdgeOptions = markRaw({
     will-change: transform;
   }
 
-  // opacity 保留布局、命中与句柄测量；快照与临时边全部就绪才隐藏原画面。
+  // 保留布局和句柄测量，快照与临时边全部就绪才隐藏原画面。
   &[data-drag-snapshot="active"] :deep(.vue-flow__node[data-dragging-node]) {
     opacity: 0 !important;
     transition: none !important;
@@ -2825,7 +2831,14 @@ const defaultEdgeOptions = markRaw({
     animation-play-state: paused;
   }
 
-  // 让抓手直接命中画布，避免按下和松开平移键时重算全部节点子元素的 pointer-events。
+  // 快照期间选框和对齐线单独合成，不因平移选框或辅助线变化而重画底下的媒体。
+  &[data-drag-snapshot="active"] :deep(.vue-flow__nodesselection-rect),
+  &[data-drag-snapshot="active"] :deep(.alignmentGuides) {
+    will-change: transform;
+  }
+
+  // 复用抓手的透明命中层。拖动仍由窗口上的监听处理，经过其他节点不再触发悬停挂载、原图加载和端口测量。
+  &[data-drag-snapshot="active"] :deep(.vue-flow__pane)::after,
   &.handMode :deep(.vue-flow__pane)::after,
   &[data-moving-selection] :deep(.vue-flow__pane.dragging)::after {
     content: "";

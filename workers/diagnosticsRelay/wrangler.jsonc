@@ -1,0 +1,14 @@
+{
+  "name": "toonflow-diagnostics",
+  "main": "index.ts",
+  "compatibility_date": "2026-03-10",
+  "workers_dev": true,
+  // 诊断日志存入 KV（保留 30 天），不再创建 GitHub Issue。
+  "kv_namespaces": [
+    { "binding": "LOGS", "id": "a2f9b333d5a74b5b9e4bb29e7003c9ab" }
+  ],
+  // 同一 IP 在每个 Cloudflare 站点每分钟最多提交 3 次，部署前确认命名空间未被占用。
+  "ratelimits": [
+    { "name": "reportLimiter", "namespace_id": "73421", "simple": { "limit": 3, "period": 60 } }
+  ]
+}

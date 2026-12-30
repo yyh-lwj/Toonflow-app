@@ -4,7 +4,7 @@ import { t } from "@toonflow/server/i18n";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { openMacInstaller, verifyMacInstaller } from "./macInstaller";
-import { downloadPackage, matches, packageAssetName, readInstalledVersion, readPackageManifest, validAsset, type packageAsset, type versionInfo } from "./packageDownload";
+import { downloadPackage, matches, packageAssetName, readInstalledVersion, readPackageManifest, type packageAsset, type versionInfo } from "./packageDownload";
 
 type pkgTarget = { version: string; hash: string; pkg: packageAsset; path: string; baseUrl: string };
 
@@ -54,13 +54,11 @@ export default function createMacPkgUpdater(resourcesDirectory: string) {
       if (info.channel !== "stable") return state;
       checkRunningVersion();
       const baseUrl = info.baseUrl;
-      const next = await readPackageManifest(info, "macos");
+      const next = await readPackageManifest(info, "macPkg");
       state.version = next.version;
       state.hash = next.hash;
       // 同版本也可能发布新构建；只有已安装相同构建才可忽略旧清单缺少 PKG 摘要。
       if (next.hash === info.hash) return state;
-      if (next.pkg === undefined) throw new Error(t`请前往 GitHub 最新发布页或官网 toonflow.net，选择适合当前系统的完整安装包，关闭客户端后重新安装。`);
-      if (!validAsset(next.pkg, `toonflow-${next.version}-macos-${process.arch}.pkg`)) throw new Error(t`更新清单不匹配当前应用`);
       const release = { version: next.version, hash: next.hash, pkg: next.pkg, path: join(cache, `${next.pkg.sha256}.pkg`), baseUrl };
       if (await matchesCache(release)) {
         await verifyMacInstaller(release.path, resourcesDirectory, release);
@@ -89,8 +87,10 @@ export default function createMacPkgUpdater(resourcesDirectory: string) {
         staging = await mkdtemp(join(cache, "download"));
         const path = join(staging, target.pkg.file);
         const alias = `stable-macos-${process.arch}-${target.hash}.pkg`;
-        await downloadPackage(target.baseUrl, target.pkg, packageAssetName(target.baseUrl, alias, target.pkg.file), path, progress => { updateProgress = progress; });
-        await verifyMacInstaller(path, resourcesDirectory, target);
+        // 包签名、公证和发行标识验证通过后才接受该源的下载。
+        const release = target;
+        await downloadPackage(release.baseUrl, release.pkg, packageAssetName(release.baseUrl, alias, release.pkg.file), path,
+          progress => { updateProgress = progress; }, () => verifyMacInstaller(path, resourcesDirectory, release));
         await rename(path, target.path);
       }
       state.updateReady = true;

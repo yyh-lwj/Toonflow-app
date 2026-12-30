@@ -60,7 +60,7 @@
     </el-card>
 
     <el-dialog v-model="showDiagnostics" title="复制完整诊断日志" width="min(640px, 90vw)" appendToBody @closed="diagnosticsText = ''">
-      <p>预填链接过长，已改用摘要。请核对下方脱敏日志，按需复制到问题描述中。</p>
+      <p>{{ diagnosticsError }}。你可以核对并复制下方完整的脱敏日志，手动发给维护者。</p>
       <el-input type="textarea" readonly :rows="10" :modelValue="diagnosticsText" aria-label="完整诊断日志" />
       <template #footer>
         <el-button @click="showDiagnostics = false">关闭</el-button>
@@ -229,10 +229,10 @@ import { translate, t } from "@toonflow/i18n/vue";
 import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, ref } from "vue";
 import { publicWeb } from "@/stores/multiTenant";
 import axios from "axios";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { writeClipboardText } from "@/lib/clipboard";
 import { performanceSummary, type WindowEvent } from "@/lib/performanceDiagnostics";
-import { createDiagnosticsDraft } from "@/lib/diagnosticsDraft";
+import { sendDiagnostics } from "@/lib/diagnosticsRelay";
 import { actualPlatform, isMobile, isLocalDesktop, isRemoteConnection } from "@/lib/platform";
 import { QRCode } from "tdesign-vue-next";
 import {
@@ -276,6 +276,7 @@ const isPatchUpdate = computed(() => !!snapshot.value?.updateAvailable && snapsh
 const sourceSaving = ref(false);
 const exportingDiagnostics = ref(false);
 const diagnosticsText = ref("");
+const diagnosticsError = ref("");
 const showDiagnostics = ref(false);
 
 async function copyDiagnostics() {
@@ -287,22 +288,35 @@ async function copyDiagnostics() {
   }
 }
 
-// ACT: 提交诊断日志（不含 API Key）到 GitHub Issue，供维护者排查问题。
+// 用户确认前不读取日志。取消或关闭确认框时直接结束。
 async function exportDiagnostics() {
+  if (exportingDiagnostics.value) return;
   exportingDiagnostics.value = true;
+  let log = "";
   try {
-    // 桌面端 POST 需要通过 desktopRequest 的来源和请求头校验，缺少标记会返回 403。
-    const { data } = await axios.post<{ data: { fileName: string; content: string; windowEvents?: WindowEvent[] } }>("/api/desktop/diagnostics", {}, {
+    const confirmed = await ElMessageBox.confirm(
+      "将通过中转服务发送脱敏诊断日志，在 yyh-lwj/Toonflow-app 创建 GitHub Issue，内容可能公开可见。日志包含版本、运行环境、近期操作轨迹、供应商和性能统计，不含 API Key、提示词或项目内容。",
+      "提交诊断日志",
+      { confirmButtonText: "确认发送", cancelButtonText: "取消" },
+    ).catch(() => false);
+    if (!confirmed) return;
+
+    // 本机接口保留桌面校验。只把白名单性能摘要加入脱敏日志，发送失败时复制同一份全文。
+    const { content, windowEvents } = await http<{ content: string; windowEvents?: WindowEvent[] }>({
+      method: "POST", url: "/api/desktop/diagnostics", data: {},
       timeout: 15000, headers: { "x-toonflow-desktop": "1" },
     });
-    // 只预填草稿，不提交。长链接降级时仍由用户决定是否复制和分享全文。
-    const title = "诊断日志 " + new Date().toLocaleString("zh-CN");
-    const draft = createDiagnosticsDraft(data.data.content, performanceSummary(data.data.windowEvents), repositoryUrl, title);
-    diagnosticsText.value = draft.copy;
-    showDiagnostics.value = !!draft.copy;
-    window.open(draft.url, "_blank", "noopener,noreferrer");
+    if (!content?.trim()) throw new Error("未能生成诊断日志");
+    const summary = performanceSummary(windowEvents);
+    log = summary ? content.replace("\n\n", () => "\n" + summary + "\n\n") : content;
+    await sendDiagnostics(currentVersion.value || "未知", log);
+    ElMessage.success("诊断日志发送成功");
   } catch (error) {
-    ElMessage.error(getUpdateError(error));
+    // 本机生成失败时没有可复制的正文，避免显示空白弹窗或上一次的日志。
+    if (!log) return ElMessage.error(error instanceof Error ? error.message : "生成诊断日志失败");
+    diagnosticsText.value = log;
+    diagnosticsError.value = error instanceof Error ? error.message : "诊断日志发送失败";
+    showDiagnostics.value = true;
   } finally {
     exportingDiagnostics.value = false;
   }

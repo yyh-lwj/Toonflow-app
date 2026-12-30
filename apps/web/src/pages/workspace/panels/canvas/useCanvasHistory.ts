@@ -288,8 +288,11 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, isPersiste
       dirty = false;
       if (key === snapshots.value[cursor.value]?.key) return;
       // ACT: 最多保存 100 步画布结构；节点内部内容、生成结果和外部文件不属于撤销历史。
-      snapshots.value = [...snapshots.value.slice(0, cursor.value + 1), capture(key)].slice(-101);
+      const current = capture(key);
+      snapshots.value = [...snapshots.value.slice(0, cursor.value + 1), current].slice(-101);
       cursor.value = snapshots.value.length - 1;
+      // captureKey 已登记当前全部节点和边。引用数相同时没有历史独占的对象，纯位移无需再扫最多 101 份快照。
+      if (nodeReferences.size === current.nodes.length && edgeReferences.size === current.edges.length) return;
       const nodeIds = new Set(snapshots.value.flatMap(item => item.nodes.map(node => node.id)));
       const edgeIds = new Set(snapshots.value.flatMap(item => item.edges.map(edge => edge.id)));
       for (const id of nodeReferences.keys()) if (!nodeIds.has(id)) nodeReferences.delete(id);

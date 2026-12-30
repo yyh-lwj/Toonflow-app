@@ -35,10 +35,6 @@ export default function createLinuxDebUpdater(resourcesDirectory: string, dataDi
     try {
       const info = await getLocalInfo();
       const next = await readPackageManifest(info, "linux");
-      // 旧版清单未记录 DEB 摘要；同构建无须更新，不能用缺少校验值的包执行系统安装。
-      if (next.hash !== info.hash && !validAsset(next.deb, `toonflow-${next.version}-linux-${process.arch}.deb`)) {
-        throw new Error(t`更新清单不匹配当前应用`);
-      }
       target = next;
       const available = next.hash !== info.hash;
       state = { version: next.version, hash: next.hash, error: "", updateAvailable: available,
@@ -50,8 +46,8 @@ export default function createLinuxDebUpdater(resourcesDirectory: string, dataDi
     return state;
   }
 
-  function download(asset: packageAsset, name: string, path: string) {
-    return downloadPackage(local.baseUrl, asset, name, path, progress => { updateProgress = progress; });
+  function download(asset: packageAsset, name: string, path: string, verify?: () => Promise<void>) {
+    return downloadPackage(local.baseUrl, asset, name, path, progress => { updateProgress = progress; }, verify);
   }
 
   async function findBase(sha256: string) {
@@ -88,9 +84,16 @@ export default function createLinuxDebUpdater(resourcesDirectory: string, dataDi
             const base = await findBase(patch.fromSha256);
             if (base) {
               const patchPath = join(staging, "update.patch");
-              await download(patch, patch.file, patchPath);
-              await execFileAsync("/usr/bin/prlimit", [`--fsize=${deb.size}`, "--", join(bin, "bspatch"), base, nextPath, patchPath], { timeout: 10 * 60_000 });
-              if (!await matches(nextPath, deb.sha256, deb.size)) throw new Error(t`更新包校验失败`);
+              // 校验补丁合成结果，切源前清掉本次合成的残包。
+              await download(patch, patch.file, patchPath, async () => {
+                try {
+                  await execFileAsync("/usr/bin/prlimit", [`--fsize=${deb.size}`, "--", join(bin, "bspatch"), base, nextPath, patchPath], { timeout: 10 * 60_000 });
+                  if (!await matches(nextPath, deb.sha256, deb.size)) throw new Error(t`更新包校验失败`);
+                } catch (error) {
+                  await rm(nextPath, { force: true });
+                  throw error;
+                }
+              });
               patched = true;
             }
           } catch (error) {
