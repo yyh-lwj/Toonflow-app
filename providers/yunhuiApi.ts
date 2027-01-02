@@ -94,6 +94,8 @@ interface ModelSpec {
   maxAudioVideoAssets?: number;
   ratios: string[];
   maxSeconds?: Record<string, number>;
+  // 2027-01-02（3.1.25）：带任意参考图/视频/音频时的最长允许秒数（如 ss-速刷-MAGI-2 纯文本 4–30 秒、带图/音频 4–25 秒）。
+  maxDurationWithReference?: number;
   urlFields?: boolean;
   httpsOnly?: boolean;
   promptMaxChars?: number;
@@ -172,10 +174,17 @@ const MI_HD = "mi-seedance2.5-1080p";
 //     ② ZT-Seedance 2.5（SD，ID 含空格，480p/720p 默认 720p，5–30 秒整数默认 5 秒，6 比例，图≤30/视频≤0/音频≤10/合计≤40，按次 480p 3.3 元/720p 3.7 元）。
 //     ③ ZT-Seedance 2.6（SD，ID 含空格，固定 720p，5–30 秒整数默认 5 秒，6 比例，图≤30/视频≤0/音频≤10/合计≤40，广场无 resolution_prices，model_price=3.7，按次 3.7 元/条）。
 //   - 下架 2 款（已从 MODEL_SPECS 与 FALLBACK_PRICING 标记块删除，历史注释保留并标注 3.1.23 下架）：原生满血-seedance-2.5-按秒（原按秒 480p 0.20/720p 0.27/1080p 0.56 元）、官渠-seedance-2.5-1080（原固定 1080p 按次 6.5 元；官渠-seedance-2.5-720 仍在架保留）。标记块内须保持纯 JSON 勿加注释。
-// 2027-01-02（3.1.24，巡检 08:52 / 二次复核一致，相对 2027-01-02 00:05 本地 3.1.23；远程 GitHub 仍为 3.1.19）：广场在售视频 40→41 款、内置 39→40 款（X特价-happywan 仍未内置靠动态解析，未改动）。
+// 2027-01-02（3.1.24，历史，已被 3.1.25 取代；巡检 08:52 / 二次复核一致，相对 2027-01-02 00:05 本地 3.1.23；推送状态未确认）：广场在售视频 40→41 款、内置 39→40 款（X特价-happywan 仍未内置靠动态解析，未改动）。
 //   - 上新 1 款（非 SD，已加入 MODEL_SPECS 与 FALLBACK_PRICING 标记块）：速刷kling-v4.5-480（固定 480p，4–29 秒整数默认 10 秒，6 比例，文生/1 张首帧图 maxImages 1，不支持尾帧/参考视频/参考音频 maxVideos 0/maxAudios 0；沿用 urlFields/httpsOnly，不设 klingMode="startEndOnly" 以免 specToModelInfo/generateVideo 误放尾帧与 startEndRequired；按次 2.5 元/条，广场无 resolution_prices，model_price=2.5，不乘时长）。
-//   - 参数变化 BT-kling-4.5-1080-V2：当前仅开放 480p（默认 480p，删 1080p 档），3–45 秒整数默认 10 秒不变，比例不变，仍仅文生/首帧/首尾帧最多 2 图（klingMode=startEndOnly），按次仅 480p 3.5 元（删 1080p 5.5 元）。
+//   - 参数变化 BT-kling-4.5-1080-V2：3.1.24 曾收窄为仅 480p/3.5 元（3.1.25 已恢复 480p/1080p）。
 //   - 价格变化 特价福利-happywan-按秒：1080p 0.25→0.29 元/秒（480p 0.12、720p 0.18 不变，其余规格不变）。标记块内须保持纯 JSON 勿加注释。
+// 2027-01-02（3.1.25，巡检 16:01 / 二次复核一致，相对 2027-01-02 08:52 本地 3.1.24；3.1.24 推送状态未确认，本轮在本地基础上继续修改）：广场在售视频 41→45 款、内置 40→44 款（X特价-happywan 仍未内置靠动态解析，未改动）。
+//   - 上新 4 款（均已加入 MODEL_SPECS 与 FALLBACK_PRICING 标记块，键集合 44=44 一致）：
+//     ① ss-Kling 4.5 Preview-条（ID 含空格）：480p（默认）4–40 秒 / 1080p 4–10 秒（maxSeconds={"1080p":10}），整数默认 10 秒，defaultRatio 21:9（注：公共 resolveVideo 在省略比例时当前仍回落 16:9），6 比例 21:9/16:9/4:3/1:1/3:4/9:16，klingMode=startEndOnly 文生/首帧/首尾帧最多 2 图，不支持参考视频/音频，promptMaxChars 10000，按次 480p 1.8 元 / 1080p 1.8 元（不乘时长）。
+//     ② ss-Wan3-480-残秒：固定 480p，2–13 秒整数默认 5 秒，defaultRatio 16:9，比例 auto/16:9/9:16/1:1/4:3/3:4，图≤10/音频≤5 合计≤15，不支持参考视频，promptMaxChars 20000，按次 0.7 元/条（广场无 resolution_prices，model_price=0.7，不乘时长）。
+//     ③ ss-seedance-2.0mini：固定 480p，5–15 秒整数默认 5 秒，defaultRatio 16:9，6 比例，图≤9/视频≤3/音频≤3 合计≤15，promptMaxChars 20000，按次 0.8 元/条（广场无 resolution_prices，model_price=0.8，不乘时长，参考视频不加价）。
+//     ④ ss-速刷-MAGI-2：固定 1080p，纯文本 4–30 秒、带图片或音频 4–25 秒（maxDurationWithReference=25），默认 15 秒，defaultRatio 21:9（注：公共 resolveVideo 省略比例时当前仍回落 16:9），6 比例 21:9/16:9/4:3/1:1/3:4/9:16，图≤10/音频≤5 合计≤15、可单独参考音频（不设 requiresImageWithAudio）、不支持参考视频，promptMaxChars 10000，按次 1.8 元/条（广场无 resolution_prices，model_price=1.8，不乘时长）。
+//   - 参数变化 BT-kling-4.5-1080-V2：恢复 1080p 档，480p/1080p（默认 1080p），3–45 秒整数默认 10 秒不变，比例不变，仍仅文生/首帧/首尾帧最多 2 图（klingMode=startEndOnly），按次 480p 3.5 元 / 1080p 5.5 元。标记块内须保持纯 JSON 勿加注释。
 const MODEL_SPECS: Record<string, ModelSpec> = /* __MODEL_SPECS_START__ */ {
   "上新-seedence-2.5-720": {
     "durations": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
@@ -610,8 +619,8 @@ const MODEL_SPECS: Record<string, ModelSpec> = /* __MODEL_SPECS_START__ */ {
   },
   "BT-kling-4.5-1080-V2": {
     "durations": [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45],
-    "resolutions": ["480p"],
-    "defaultResolution": "480p",
+    "resolutions": ["480p", "1080p"],
+    "defaultResolution": "1080p",
     "defaultDuration": 10,
     "maxImages": 2,
     "maxVideos": 0,
@@ -684,6 +693,70 @@ const MODEL_SPECS: Record<string, ModelSpec> = /* __MODEL_SPECS_START__ */ {
     "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
     "urlFields": true,
     "httpsOnly": true
+  },
+  "ss-Kling 4.5 Preview-条": {
+    "durations": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40],
+    "resolutions": ["480p", "1080p"],
+    "defaultResolution": "480p",
+    "defaultDuration": 10,
+    "defaultRatio": "21:9",
+    "maxImages": 2,
+    "maxVideos": 0,
+    "maxAudios": 0,
+    "ratios": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+    "maxSeconds": {
+      "1080p": 10
+    },
+    "urlFields": true,
+    "httpsOnly": true,
+    "promptMaxChars": 10000,
+    "klingMode": "startEndOnly"
+  },
+  "ss-Wan3-480-残秒": {
+    "durations": [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+    "resolutions": ["480p"],
+    "defaultResolution": "480p",
+    "defaultDuration": 5,
+    "defaultRatio": "16:9",
+    "maxImages": 10,
+    "maxVideos": 0,
+    "maxAudios": 5,
+    "maxTotalAssets": 15,
+    "ratios": ["auto", "16:9", "9:16", "1:1", "4:3", "3:4"],
+    "urlFields": true,
+    "httpsOnly": true,
+    "promptMaxChars": 20000
+  },
+  "ss-seedance-2.0mini": {
+    "durations": [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    "resolutions": ["480p"],
+    "defaultResolution": "480p",
+    "defaultDuration": 5,
+    "defaultRatio": "16:9",
+    "maxImages": 9,
+    "maxVideos": 3,
+    "maxAudios": 3,
+    "maxTotalAssets": 15,
+    "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    "urlFields": true,
+    "httpsOnly": true,
+    "promptMaxChars": 20000
+  },
+  "ss-速刷-MAGI-2": {
+    "durations": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
+    "resolutions": ["1080p"],
+    "defaultResolution": "1080p",
+    "defaultDuration": 15,
+    "defaultRatio": "21:9",
+    "maxImages": 10,
+    "maxVideos": 0,
+    "maxAudios": 5,
+    "maxTotalAssets": 15,
+    "ratios": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+    "maxDurationWithReference": 25,
+    "urlFields": true,
+    "httpsOnly": true,
+    "promptMaxChars": 10000
   }
 } /* __MODEL_SPECS_END__ */;
 
@@ -701,7 +774,8 @@ const MODEL_SPECS: Record<string, ModelSpec> = /* __MODEL_SPECS_START__ */ {
 // 2026-12-31（3.1.21，历史，已被 3.1.22 取代；巡检 22:37，相对本地 3.1.20；远程 GitHub 仍为 3.1.19）：移除已下架 速刷-seedance-2.6-1080（原备用价按次 3.5 元/条）。
 // 2027-01-01（3.1.22，历史，已被 3.1.23 取代；巡检 08:48 / 二次复核一致，相对本地 3.1.21；远程 GitHub 仍为 3.1.19）：新增 4 款按次备用价（均不乘时长、参考素材不加价）：官渠-seedance-2.5-720（4.8 元）、官渠-seedance-2.5-1080（6.5 元；已于 3.1.23 下架）、BT-kling-4.5-1080-V2（480p 3.5 元/1080p 5.5 元）、福利款-happywan-V2（480p 3.5 元/720p 4.5 元/1080p 5.5 元）；移除已下架 BT-kling-4.5-1080（原 480p 3 元/1080p 5 元）与 福利款-happywan（原 480p 3 元/720p 4 元/1080p 5 元）。标记块内须保持纯 JSON 勿加注释。
 // 2027-01-02（3.1.23，历史，已被 3.1.24 取代；巡检 00:05 / 二次复核一致，相对 2027-01-01 17:16 本地 3.1.22；远程 GitHub 仍为 3.1.19）：当时新增 3 款按次备用价（均不乘时长、参考素材不加价）：ZT-happywan（480p 2.5 元/720p 3.5 元）、ZT-Seedance 2.5（480p 3.3 元/720p 3.7 元）、ZT-Seedance 2.6（3.7 元/条，广场无 resolution_prices、model_price=3.7）；移除已下架 原生满血-seedance-2.5-按秒（原按秒 480p 0.20/720p 0.27/1080p 0.56 元）与 官渠-seedance-2.5-1080（原按次 6.5 元）。标记块内须保持纯 JSON 勿加注释。
-// 2027-01-02（3.1.24，巡检 08:52 / 二次复核一致，相对 2027-01-02 00:05 本地 3.1.23；远程 GitHub 仍为 3.1.19）：新增 速刷kling-v4.5-480 按次备用价 2.5 元/条（广场无 resolution_prices、model_price=2.5，不乘时长）；BT-kling-4.5-1080-V2 删除 1080p 5.5 元档，仅保留 480p 3.5 元；特价福利-happywan-按秒 1080p 按秒价 0.25→0.29 元/秒（480p 0.12、720p 0.18 不变）。标记块内须保持纯 JSON 勿加注释。
+// 2027-01-02（3.1.24，历史，已被 3.1.25 取代；巡检 08:52 / 二次复核一致，相对 2027-01-02 00:05 本地 3.1.23；推送状态未确认）：新增 速刷kling-v4.5-480 按次备用价 2.5 元/条（广场无 resolution_prices、model_price=2.5，不乘时长）；BT-kling-4.5-1080-V2 当时删 1080p 5.5 元档仅留 480p 3.5 元（3.1.25 已恢复）；特价福利-happywan-按秒 1080p 按秒价 0.25→0.29 元/秒（480p 0.12、720p 0.18 不变）。标记块内须保持纯 JSON 勿加注释。
+// 2027-01-02（3.1.25，巡检 16:01 / 二次复核一致，相对 2027-01-02 08:52 本地 3.1.24；3.1.24 推送状态未确认）：新增 4 款按次备用价（均不乘时长、参考素材不加价）：ss-Kling 4.5 Preview-条（480p 1.8 元/1080p 1.8 元）、ss-Wan3-480-残秒（0.7 元/条，广场无 resolution_prices、model_price=0.7）、ss-seedance-2.0mini（0.8 元/条，广场无 resolution_prices、model_price=0.8）、ss-速刷-MAGI-2（1.8 元/条，广场无 resolution_prices、model_price=1.8）；BT-kling-4.5-1080-V2 恢复 1080p 5.5 元档（480p 3.5 元/1080p 5.5 元）。标记块内须保持纯 JSON 勿加注释。
 const FALLBACK_PRICING: Record<string, FallbackPricingEntry> = /* __FALLBACK_PRICING_START__ */ {
   "上新-seedence-2.5-720": {
     "unit": "request",
@@ -878,7 +952,8 @@ const FALLBACK_PRICING: Record<string, FallbackPricingEntry> = /* __FALLBACK_PRI
   "BT-kling-4.5-1080-V2": {
     "unit": "request",
     "byResolution": {
-      "480p": 3.5
+      "480p": 3.5,
+      "1080p": 5.5
     }
   },
   "福利款-happywan-V2": {
@@ -910,6 +985,25 @@ const FALLBACK_PRICING: Record<string, FallbackPricingEntry> = /* __FALLBACK_PRI
   "速刷kling-v4.5-480": {
     "unit": "request",
     "price": 2.5
+  },
+  "ss-Kling 4.5 Preview-条": {
+    "unit": "request",
+    "byResolution": {
+      "480p": 1.8,
+      "1080p": 1.8
+    }
+  },
+  "ss-Wan3-480-残秒": {
+    "unit": "request",
+    "price": 0.7
+  },
+  "ss-seedance-2.0mini": {
+    "unit": "request",
+    "price": 0.8
+  },
+  "ss-速刷-MAGI-2": {
+    "unit": "request",
+    "price": 1.8
   }
 } /* __FALLBACK_PRICING_END__ */;
 
@@ -1146,13 +1240,32 @@ function specToModelInfo(spec: ModelSpec) {
   const mode: unknown[] = spec.klingMode === "startEndOnly"
     ? ["text", "singleImage", "startEndRequired"]
     : [...(spec.requiresAnyReference ? [] : ["text"]), ...(spec.maxImages >= 1 ? ["singleImage"] : []), ...(refs.length ? [refs] : [])];
+  // 2027-01-02（3.1.25）：若模型声明了 maxSeconds（如 ss-Kling 4.5 Preview-条 的 1080p 上限 10 秒），
+  // 按分辨率的实际时长上限拆行输出 durationResolutionMap，避免界面出现不支持的时长×分辨率组合。
+  const ratioField = spec.ratios.length ? { ratio: spec.ratios } : {};
+  if (!spec.maxSeconds) {
+    return {
+      mode,
+      durationResolutionMap: [{
+        duration: spec.durations,
+        resolution: spec.resolutions,
+        ...ratioField,
+      }],
+    };
+  }
+  const groups = new Map<string, { duration: number[]; resolution: string[] }>();
+  for (const res of spec.resolutions) {
+    const limit = spec.maxSeconds[res];
+    const ds = limit !== undefined ? spec.durations.filter(d => d <= limit) : spec.durations;
+    const key = ds.join(",");
+    if (!groups.has(key)) groups.set(key, { duration: ds, resolution: [] });
+    groups.get(key)!.resolution.push(res);
+  }
   return {
     mode,
-    durationResolutionMap: [{
-      duration: spec.durations,
-      resolution: spec.resolutions,
-      ...(spec.ratios.length ? { ratio: spec.ratios } : {}),
-    }],
+    durationResolutionMap: [...groups.values()]
+      .filter(row => row.duration.length)
+      .map(row => ({ ...row, ...ratioField })),
   };
 }
 
@@ -1525,8 +1638,9 @@ export default {
   // 2026-12-31 升版 3.1.21（历史，已被 3.1.22 取代；22:37 巡检，相对本地 3.1.20；远程 GitHub 仍为 3.1.19）：当时广场在售视频 38→37 款、内置 37→36 款（下架 1 款 SD：速刷-seedance-2.6-1080）。
   // 2027-01-01 升版 3.1.22（历史，已被 3.1.23 取代；08:48 巡检 / 二次复核一致，相对本地 3.1.21；远程 GitHub 仍为 3.1.19）：广场在售视频 37→39 款、内置 36→38 款（上新 4 款：官渠-seedance-2.5-720、官渠-seedance-2.5-1080、BT-kling-4.5-1080-V2、福利款-happywan-V2；下架 2 款旧版：BT-kling-4.5-1080、福利款-happywan）。广场仍有 X特价-happywan 未内置（靠动态解析），未改动。
   // 2027-01-02 升版 3.1.23（历史，已被 3.1.24 取代；00:05 巡检 / 二次复核一致，相对 2027-01-01 17:16 本地 3.1.22；远程 GitHub 仍为 3.1.19）：当时广场在售视频 39→40 款、内置 38→39 款（上新 3 款：ZT-happywan、ZT-Seedance 2.5、ZT-Seedance 2.6；下架 2 款：原生满血-seedance-2.5-按秒、官渠-seedance-2.5-1080，官渠-seedance-2.5-720 仍在架保留）。广场仍有 X特价-happywan 未内置（靠动态解析），未改动。
-  // 2027-01-02 升版 3.1.24（08:52 巡检 / 二次复核一致，相对 2027-01-02 00:05 本地 3.1.23；远程 GitHub 仍为 3.1.19）：广场在售视频 40→41 款、内置 39→40 款（上新 1 款：速刷kling-v4.5-480 固定 480p 按次 2.5 元/条；参数变化 BT-kling-4.5-1080-V2 仅开放 480p/3.5 元并删 1080p；价格变化 特价福利-happywan-按秒 1080p 0.25→0.29 元/秒）。广场仍有 X特价-happywan 未内置（靠动态解析），未改动。
-  version: "3.1.24",
+  // 2027-01-02 升版 3.1.24（历史，已被 3.1.25 取代；08:52 巡检 / 二次复核一致，相对 2027-01-02 00:05 本地 3.1.23；推送状态未确认）：广场在售视频 40→41 款、内置 39→40 款（上新 1 款：速刷kling-v4.5-480 固定 480p 按次 2.5 元/条；参数变化 BT-kling-4.5-1080-V2 当时仅开放 480p/3.5 元，3.1.25 已恢复 1080p；价格变化 特价福利-happywan-按秒 1080p 0.25→0.29 元/秒）。广场仍有 X特价-happywan 未内置（靠动态解析），未改动。
+  // 2027-01-02 升版 3.1.25（16:01 巡检 / 二次复核一致，相对 2027-01-02 08:52 本地 3.1.24）：广场在售视频 41→45 款、内置 40→44 款（上新 4 款：ss-Kling 4.5 Preview-条、ss-Wan3-480-残秒、ss-seedance-2.0mini、ss-速刷-MAGI-2；参数变化 BT-kling-4.5-1080-V2 恢复 480p/1080p 默认 1080p、按次 3.5/5.5 元）。广场仍有 X特价-happywan 未内置（靠动态解析），未改动。
+  version: "3.1.25",
   apiUrl: "https://ai.yunhuiart.cn",
   modelsUrl: "https://ai.yunhuiart.cn/v1/models?type=video",
 
@@ -1539,7 +1653,7 @@ export default {
       .map(item => typeof (item as { id?: unknown })?.id === "string" ? (item as { id: string }).id.trim() : "")
       .filter(Boolean);
     const remoteMap = await fetchRemotePricingMap(this);
-    // 广场 /api/pricing 的 data 才是当前在架名单（与广场页面 41 个一致，2027-01-02 08:52）；
+    // 广场 /api/pricing 的 data 才是当前在架名单（与广场页面 45 个一致，2027-01-02 16:01）；
     // /v1/models 会混入已下架模型，只在广场接口失败时兜底。
     const plazaIds = [...(remoteMap?.keys() ?? [])];
     const wanted = remoteMap && v1Available ? ids.filter(id => plazaIds.includes(id)) : remoteMap ? plazaIds : ids;
@@ -1571,8 +1685,9 @@ export default {
   // 2026-12-31（3.1.21，历史，已被 3.1.22 取代；巡检 22:37）：当时更新日期 2026-12-31、内置 36 款/广场 37 款。
   // 2027-01-01（3.1.22，历史，已被 3.1.23 取代；巡检 08:48）：当时更新日期 2027-01-01、巡检 08:48、内置 38 款/广场 39 款；上新 4 款、下架 2 款旧版（BT-kling-4.5-1080、福利款-happywan）。
   // 2027-01-02（3.1.23，历史，已被 3.1.24 取代；巡检 00:05）：当时更新日期 2027-01-02、巡检 00:05、内置 39 款/广场 40 款。
-  // 2027-01-02（3.1.24，巡检 08:52）：更新日期 2027-01-02、巡检 08:52、内置改 40 款/广场改 41 款；新增 速刷kling-v4.5-480 规格与价格说明，修正 BT-kling-4.5-1080-V2 仅 480p/3.5 元叙述，注明 特价福利-happywan-按秒 1080p 0.25→0.29 元/秒。
-  readme: "已内置 40 款视频模型规格（公开广场在售 41 款，未内置型号如 X特价-happywan 由广场接口动态解析；更新日期：2027-01-02，巡检 08:52；本轮上新 1 款、参数变化 2 款），支持在 Toonflow 中点击「获取模型」拉取当前密钥可用名单与广场在售名单交集。\n- 请在配置中填写云绘 API Key。人民币估价优先读取广场实时价并缓存 5 分钟，失败时使用内置备用价并标注；未填提示词或尚未添加参考素材时亦可预估价格，实际扣费以账号账单为准。\n- 账户余额查询：请在配置中可选填写「余额只读令牌」（登录 https://ai.yunhuiart.cn/balance-access/ 创建 yhbal_ 开头的只读令牌），余额数值与站内显示一致（单位：元）；不填不影响生成，仅查询余额时会提示填写。\n- 支持通过「获取模型」同步账号可见模型；价格接口故障时按 Key 可用名单降级，但无内置规格的新模型不会写入配置。若拉到已收录规格外的新模型，生成视频时会先拦下并提醒运行更新小工具。\n- 速刷kling-v4.5-480 固定 480p、4–29 秒整数（默认 10 秒）、比例 16:9/9:16/1:1/4:3/3:4/21:9，仅支持文生视频或上传 1 张首帧图（maxImages 1），不支持尾帧、参考视频或参考音频，按次计费 2.5 元/条（广场无 resolution_prices，model_price=2.5，不乘时长）。\n- ZT-happywan 支持 480p/720p（默认 720p）、2–45 秒整数（默认 5 秒）、比例 16:9/9:16/1:1/4:3/3:4/21:9（描述写不指定比例由模型决定；注：当前公共比例解析在省略比例时默认回落 16:9），参考图≤50、参考音频≤10、素材合计≤60、不支持参考视频，按次计费 480p 2.5 元/720p 3.5 元（不乘时长，参考素材不加价）。\n- ZT-Seedance 2.5（ID 含空格）支持 480p/720p（默认 720p）、5–30 秒整数（默认 5 秒）、比例 16:9/9:16/1:1/4:3/3:4/21:9（描述写不指定比例由模型决定；注：当前公共比例解析在省略比例时默认回落 16:9），参考图≤30、参考音频≤10、素材合计≤40、不支持参考视频，按次计费 480p 3.3 元/720p 3.7 元（不乘时长，参考素材不加价）。\n- ZT-Seedance 2.6（ID 含空格）固定 720p、5–30 秒整数（默认 5 秒）、比例 16:9/9:16/1:1/4:3/3:4/21:9（描述写不指定比例由模型决定；注：当前公共比例解析在省略比例时默认回落 16:9），参考图≤30、参考音频≤10、素材合计≤40、不支持参考视频，按次计费 3.7 元/条（广场无 resolution_prices，model_price=3.7，不乘时长）。\n- BT-kling-4.5-按秒 仅支持文字、首帧或首尾帧（最多 2 张图）；480p 选择 3–9 秒将原样提交，上游可能拒绝。\n- BT-kling-4.5-1080-V2 当前仅开放 480p（默认 480p，已删 1080p 档）、3–45 秒整数（默认 10 秒）、比例 16:9/9:16/1:1/4:3/3:4/21:9，仅支持文字、首帧或首尾帧（最多 2 张图，第一张为首帧、第二张为尾帧），不支持其他参考素材或音频开关，按次 480p 3.5 元。（旧版 BT-kling-4.5-1080 已于 3.1.22 下架。）\n- 特价-Kling-4.5-480p 仅支持文字、首帧或首尾帧（最多 2 张图），提示词最多 12000 字符。\n- pw-Kling 4.5（ID 含空格）支持文生、1 张首帧、2 张首尾帧及 3–10 张全能参考，提示词最多 20000 字符，请通过参考图传入。\n- Jo-vidu-q4-nopeak 参考素材合计最多 18 份；VA-seedance-2.6flash 参考素材合计最多 15 份（参考图最多 10 张、参考音频最多 5 段，不支持参考视频，提示词最多 10000 字符）。\n- X-muse-2.0 参考素材合计最多 30 份，提示词最多 25000 字符。\n- 官渠-seedance-2.5-720 固定 720p、5–30 秒整数（默认 5 秒）、比例 16:9/9:16/1:1/4:3/3:4/21:9（描述写不指定比例由模型决定；注：当前公共比例解析在省略比例时默认回落 16:9），参考图≤30、参考视频≤10、参考音频≤10、素材合计≤50，按次 4.8 元（不乘时长，参考素材不加价）。（同系 官渠-seedance-2.5-1080 已于 3.1.23 下架。）\n- 官渠-seedance-2.6-720 支持首尾帧（请通过参考图传入）、最多 30 张图与 10 段音频，不支持参考视频，提示词最多 10000 字符。\n- PW-muse-video-2 与 mi-seedance2.5-1080p 省略比例时交由平台决定。\n- 满参-seedance-2.6-720p 默认比例为 auto，混合素材最多 30 项。\n- 按秒-seedance-2.6 若附带参考视频，实测总时长四舍五入后与生成秒数相加计费（取整须为正数且取整前不超生成时长）；估价缺少参考视频时长时仅显示起步价。\n- 特价福利-happywan-按秒 参考素材合计最多 60 份，提示词最多 25000 字符，按秒 480p 0.12 元/720p 0.18 元/1080p 0.29 元（3.1.24 1080p 由 0.25 上调至 0.29）；若附带参考视频，参考视频时长合计向上取整到秒按同档秒价另收，估价缺少参考视频时长时仅显示起步价。\n- 福利款-happywan-V2 支持 2–45 秒整数（默认 5 秒）、480p/720p（默认）/1080p、比例 16:9/9:16/1:1/4:3/3:4/21:9，参考图≤50、参考视频≤10、参考音频≤10、素材合计≤60，按次 480p 3.5 元/720p 4.5 元/1080p 5.5 元（不乘时长，参考素材不加价）。（旧版 福利款-happywan 已于 3.1.22 下架。）\n- 上新-happywan 支持 480p（默认）/720p/1080p、5–45 秒（默认 5 秒），参考图≤50、参考视频≤10、参考音频≤10、素材合计≤50（参考视频总时长≤45 秒）；按次 480p 4 元/720p 4.5 元/1080p 6 元（不乘时长，参考素材不加价）。\n- sc-seedance-2.5-720 参考素材合计最多 50 份（图≤30、音≤10、视频≤10），提示词最多 20000 字符，按次 4.2 元/条。\n- cc-seedance-2.5-480 / cc-seedance-2.5-720 / cc-seedance-2.5-1080 分别固定 480p / 720p / 1080p、5–30 秒整数，参考图≤30、参考视频≤10、参考音频≤10，按秒 0.19 / 0.23 / 0.29 元/秒；Seedance 2.5 技术人脸，不支持群像，不支持视频参考带真人脸，须遮盖或使用白膜。\n- mi-seedance2.5-1080p 有参考视频时按另一档单价计费。\n- 上新-magi-2-1080p 参考音频需搭配图片且合计不超过 30 秒。\n- 特惠-magi-2.5-1080p 固定 1080p、4–30 秒（默认 5 秒）、默认比例 16:9，参考图≤30、参考视频≤10、参考音频≤10、素材合计≤50，按次 3.5 元/条（不乘时长），多参考模式待实测。（注：3.1.23 已下架移除 原生满血-seedance-2.5-按秒 与 官渠-seedance-2.5-1080；3.1.22 已下架移除旧版 BT-kling-4.5-1080 与 福利款-happywan；3.1.21 已下架移除 速刷-seedance-2.6-1080；3.1.20 已下架移除 uu-seedance-2.6-按秒；3.1.19 已下架移除 特价-seedance-2.0-mini 与旧款 特惠-magi-2-1080p。）\n- pw-pixverse-v7 按专项文档与广场计费不支持参考视频，每段参考音频须为 3–30 秒。\n- 官转-happywan-按秒 支持 4–45 秒。\n- wt-seedance-2.5-720 支持参考图最多 30 张、参考视频最多 10 个、参考音频最多 10 段，音视频合计最多 10 项，所有素材合计最多 30 项，提示词最多 15000 字，按条 4.5 元/条。\n- 素材上传与任务恢复沿用云绘 R2 接口及原任务编号恢复机制。",
+  // 2027-01-02（3.1.24，历史，已被 3.1.25 取代；巡检 08:52）：当时更新日期 2027-01-02、巡检 08:52、内置 40 款/广场 41 款；新增 速刷kling-v4.5-480 规格与价格说明，修正 BT-kling-4.5-1080-V2 当时仅 480p/3.5 元叙述，注明 特价福利-happywan-按秒 1080p 0.25→0.29 元/秒。
+  // 2027-01-02（3.1.25，巡检 16:01）：更新日期 2027-01-02、巡检 16:01、内置改 44 款/广场改 45 款；新增 4 款上新规格/价格说明，恢复 BT-kling-4.5-1080-V2 的 480p/1080p（3.5/5.5 元）叙述。
+  readme: "已内置 44 款视频模型规格（公开广场在售 45 款，未内置型号如 X特价-happywan 由广场接口动态解析；更新日期：2027-01-02，巡检 16:01；本轮上新 4 款、参数变化 1 款），支持在 Toonflow 中点击「获取模型」拉取当前密钥可用名单与广场在售名单交集。\n- 请在配置中填写云绘 API Key。人民币估价优先读取广场实时价并缓存 5 分钟，失败时使用内置备用价并标注；未填提示词或尚未添加参考素材时亦可预估价格，实际扣费以账号账单为准。\n- 账户余额查询：请在配置中可选填写「余额只读令牌」（登录 https://ai.yunhuiart.cn/balance-access/ 创建 yhbal_ 开头的只读令牌），余额数值与站内显示一致（单位：元）；不填不影响生成，仅查询余额时会提示填写。\n- 支持通过「获取模型」同步账号可见模型；价格接口故障时按 Key 可用名单降级，但无内置规格的新模型不会写入配置。若拉到已收录规格外的新模型，生成视频时会先拦下并提醒运行更新小工具。\n- ss-Kling 4.5 Preview-条（ID 含空格）支持 480p（默认，4–40 秒）与 1080p（4–10 秒），整数秒默认 10 秒、默认比例 21:9（注：当前公共比例解析在省略比例时默认回落 16:9），比例 21:9/16:9/4:3/1:1/3:4/9:16，仅支持文生、首帧或首尾帧（最多 2 张图），不支持参考视频/音频，提示词最多 10000 字符，按次计费 480p 1.8 元/1080p 1.8 元（不乘时长）。\n- ss-Wan3-480-残秒 固定 480p、2–13 秒整数（默认 5 秒）、默认比例 16:9，比例 auto/16:9/9:16/1:1/4:3/3:4，参考图≤10、参考音频≤5、合计≤15、不支持参考视频，提示词最多 20000 字符，按次计费 0.7 元/条（广场无 resolution_prices，model_price=0.7，不乘时长）。\n- ss-seedance-2.0mini 固定 480p、5–15 秒整数（默认 5 秒）、默认比例 16:9，比例 16:9/9:16/1:1/4:3/3:4/21:9，参考图≤9、参考视频≤3、参考音频≤3、合计≤15，提示词最多 20000 字符，按次计费 0.8 元/条（广场无 resolution_prices，model_price=0.8，不乘时长，参考视频不加价）。\n- ss-速刷-MAGI-2 固定 1080p、纯文本 4–30 秒、带图片或音频 4–25 秒（默认 15 秒）、默认比例 21:9（注：当前公共比例解析在省略比例时默认回落 16:9），比例 21:9/16:9/4:3/1:1/3:4/9:16，参考图≤10、参考音频≤5、合计≤15、可单独参考音频、不支持参考视频，提示词最多 10000 字符，按次计费 1.8 元/条（广场无 resolution_prices，model_price=1.8，不乘时长）。\n- 速刷kling-v4.5-480 固定 480p、4–29 秒整数（默认 10 秒）、比例 16:9/9:16/1:1/4:3/3:4/21:9，仅支持文生视频或上传 1 张首帧图（maxImages 1），不支持尾帧、参考视频或参考音频，按次计费 2.5 元/条（广场无 resolution_prices，model_price=2.5，不乘时长）。\n- ZT-happywan 支持 480p/720p（默认 720p）、2–45 秒整数（默认 5 秒）、比例 16:9/9:16/1:1/4:3/3:4/21:9（描述写不指定比例由模型决定；注：当前公共比例解析在省略比例时默认回落 16:9），参考图≤50、参考音频≤10、素材合计≤60、不支持参考视频，按次计费 480p 2.5 元/720p 3.5 元（不乘时长，参考素材不加价）。\n- ZT-Seedance 2.5（ID 含空格）支持 480p/720p（默认 720p）、5–30 秒整数（默认 5 秒）、比例 16:9/9:16/1:1/4:3/3:4/21:9（描述写不指定比例由模型决定；注：当前公共比例解析在省略比例时默认回落 16:9），参考图≤30、参考音频≤10、素材合计≤40、不支持参考视频，按次计费 480p 3.3 元/720p 3.7 元（不乘时长，参考素材不加价）。\n- ZT-Seedance 2.6（ID 含空格）固定 720p、5–30 秒整数（默认 5 秒）、比例 16:9/9:16/1:1/4:3/3:4/21:9（描述写不指定比例由模型决定；注：当前公共比例解析在省略比例时默认回落 16:9），参考图≤30、参考音频≤10、素材合计≤40、不支持参考视频，按次计费 3.7 元/条（广场无 resolution_prices，model_price=3.7，不乘时长）。\n- BT-kling-4.5-按秒 仅支持文字、首帧或首尾帧（最多 2 张图）；480p 选择 3–9 秒将原样提交，上游可能拒绝。\n- BT-kling-4.5-1080-V2 支持 480p/1080p（默认 1080p；3.1.25 已恢复 1080p 档）、3–45 秒整数（默认 10 秒）、比例 16:9/9:16/1:1/4:3/3:4/21:9，仅支持文字、首帧或首尾帧（最多 2 张图，第一张为首帧、第二张为尾帧），不支持其他参考素材或音频开关，按次 480p 3.5 元/1080p 5.5 元。（旧版 BT-kling-4.5-1080 已于 3.1.22 下架。）\n- 特价-Kling-4.5-480p 仅支持文字、首帧或首尾帧（最多 2 张图），提示词最多 12000 字符。\n- pw-Kling 4.5（ID 含空格）支持文生、1 张首帧、2 张首尾帧及 3–10 张全能参考，提示词最多 20000 字符，请通过参考图传入。\n- Jo-vidu-q4-nopeak 参考素材合计最多 18 份；VA-seedance-2.6flash 参考素材合计最多 15 份（参考图最多 10 张、参考音频最多 5 段，不支持参考视频，提示词最多 10000 字符）。\n- X-muse-2.0 参考素材合计最多 30 份，提示词最多 25000 字符。\n- 官渠-seedance-2.5-720 固定 720p、5–30 秒整数（默认 5 秒）、比例 16:9/9:16/1:1/4:3/3:4/21:9（描述写不指定比例由模型决定；注：当前公共比例解析在省略比例时默认回落 16:9），参考图≤30、参考视频≤10、参考音频≤10、素材合计≤50，按次 4.8 元（不乘时长，参考素材不加价）。（同系 官渠-seedance-2.5-1080 已于 3.1.23 下架。）\n- 官渠-seedance-2.6-720 支持首尾帧（请通过参考图传入）、最多 30 张图与 10 段音频，不支持参考视频，提示词最多 10000 字符。\n- PW-muse-video-2 与 mi-seedance2.5-1080p 省略比例时交由平台决定。\n- 满参-seedance-2.6-720p 默认比例为 auto，混合素材最多 30 项。\n- 按秒-seedance-2.6 若附带参考视频，实测总时长四舍五入后与生成秒数相加计费（取整须为正数且取整前不超生成时长）；估价缺少参考视频时长时仅显示起步价。\n- 特价福利-happywan-按秒 参考素材合计最多 60 份，提示词最多 25000 字符，按秒 480p 0.12 元/720p 0.18 元/1080p 0.29 元（3.1.24 1080p 由 0.25 上调至 0.29）；若附带参考视频，参考视频时长合计向上取整到秒按同档秒价另收，估价缺少参考视频时长时仅显示起步价。\n- 福利款-happywan-V2 支持 2–45 秒整数（默认 5 秒）、480p/720p（默认）/1080p、比例 16:9/9:16/1:1/4:3/3:4/21:9，参考图≤50、参考视频≤10、参考音频≤10、素材合计≤60，按次 480p 3.5 元/720p 4.5 元/1080p 5.5 元（不乘时长，参考素材不加价）。（旧版 福利款-happywan 已于 3.1.22 下架。）\n- 上新-happywan 支持 480p（默认）/720p/1080p、5–45 秒（默认 5 秒），参考图≤50、参考视频≤10、参考音频≤10、素材合计≤50（参考视频总时长≤45 秒）；按次 480p 4 元/720p 4.5 元/1080p 6 元（不乘时长，参考素材不加价）。\n- sc-seedance-2.5-720 参考素材合计最多 50 份（图≤30、音≤10、视频≤10），提示词最多 20000 字符，按次 4.2 元/条。\n- cc-seedance-2.5-480 / cc-seedance-2.5-720 / cc-seedance-2.5-1080 分别固定 480p / 720p / 1080p、5–30 秒整数，参考图≤30、参考视频≤10、参考音频≤10，按秒 0.19 / 0.23 / 0.29 元/秒；Seedance 2.5 技术人脸，不支持群像，不支持视频参考带真人脸，须遮盖或使用白膜。\n- mi-seedance2.5-1080p 有参考视频时按另一档单价计费。\n- 上新-magi-2-1080p 参考音频需搭配图片且合计不超过 30 秒。\n- 特惠-magi-2.5-1080p 固定 1080p、4–30 秒（默认 5 秒）、默认比例 16:9，参考图≤30、参考视频≤10、参考音频≤10、素材合计≤50，按次 3.5 元/条（不乘时长），多参考模式待实测。（注：3.1.23 已下架移除 原生满血-seedance-2.5-按秒 与 官渠-seedance-2.5-1080；3.1.22 已下架移除旧版 BT-kling-4.5-1080 与 福利款-happywan；3.1.21 已下架移除 速刷-seedance-2.6-1080；3.1.20 已下架移除 uu-seedance-2.6-按秒；3.1.19 已下架移除 特价-seedance-2.0-mini 与旧款 特惠-magi-2-1080p。）\n- pw-pixverse-v7 按专项文档与广场计费不支持参考视频，每段参考音频须为 3–30 秒。\n- 官转-happywan-按秒 支持 4–45 秒。\n- wt-seedance-2.5-720 支持参考图最多 30 张、参考视频最多 10 个、参考音频最多 10 段，音视频合计最多 10 项，所有素材合计最多 30 项，提示词最多 15000 字，按条 4.5 元/条。\n- 素材上传与任务恢复沿用云绘 R2 接口及原任务编号恢复机制。",
   rules: RULES,
   models: [],
 
@@ -1792,6 +1907,10 @@ export default {
     if (spec.requiresImageWithAudio && audioCount > 0 && imageCount === 0) {
       extraTips.push("参考音频需搭配图片使用。");
     }
+    // 2027-01-02（3.1.25）：提醒带参考图/视频/音频时的时长上限（如 ss-速刷-MAGI-2 带图或音频最长 25 秒），不阻断估价。
+    if (spec.maxDurationWithReference !== undefined && (imageCount > 0 || videoCount > 0 || audioCount > 0) && seconds > spec.maxDurationWithReference) {
+      extraTips.push(`带参考素材时最长支持 ${spec.maxDurationWithReference} 秒，生成前请缩短时长。`);
+    }
     if (spec.audioDurationRange && request.audios?.some(a => a.duration !== undefined &&
         (!Number.isFinite(a.duration) || a.duration < spec.audioDurationRange![0] || a.duration > spec.audioDurationRange![1]))) {
       extraTips.push(`每段参考音频须为 ${spec.audioDurationRange[0]}–${spec.audioDurationRange[1]} 秒。`);
@@ -1974,6 +2093,10 @@ export default {
     }
     if (spec.requiresAnyReference && inputImages.length + inputVideos.length + inputAudios.length === 0) {
       throw new Error(`模型 ${model} 至少需要提供一项图片、视频或音频参考`);
+    }
+    // 2027-01-02（3.1.25）：提交前校验带参考素材时的时长上限（如 ss-速刷-MAGI-2 带图或音频仅支持 4–25 秒）。
+    if (spec.maxDurationWithReference !== undefined && (inputImages.length > 0 || inputVideos.length > 0 || inputAudios.length > 0) && seconds > spec.maxDurationWithReference) {
+      throw new Error(`模型 ${model} 带参考素材时最长支持 ${spec.maxDurationWithReference} 秒，请缩短时长`);
     }
     const imageUrls: string[] = [];
     for (const input of inputImages) imageUrls.push(await uploadToYunhuiR2(this, apiKey, input, "image", httpsOnly));
